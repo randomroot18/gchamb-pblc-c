@@ -1,0 +1,43 @@
+{
+  "climate_bytes": 88,
+  "system_bytes": 960,
+  "climate_offsets": {
+    "temperature_target": 0,
+    "temperature_band": 4,
+    "top_margin": 8,
+    "humidity_target": 12,
+    "humidity_band": 16,
+    "post_heat_sec": 20,
+    "post_mist_sec": 24,
+    "hum_max_sec": 28,
+    "mist_period_min": 32,
+    "mist_duration_sec": 36,
+    "fae_period_min": 40,
+    "fae_duration_sec": 44,
+    "high_rh": 48,
+    "preheat_rh": 52,
+    "purge_max_sec": 56,
+    "purge_cooldown_sec": 60,
+    "heater": 64,
+    "humidifier": 65,
+    "mist": 66,
+    "exhaust": 67,
+    "top_t_offset": 68,
+    "top_rh_offset": 72,
+    "bottom_t_offset": 76,
+    "bottom_rh_offset": 80,
+    "humidity_reducer": 84
+  },
+  "system_offsets": {
+    "name": 0,
+    "ssid": 49,
+    "password": 82,
+    "otaUrl": 147,
+    "remoteUrl": 531,
+    "token": 787,
+    "otaMin": 948,
+    "remoteSec": 952,
+    "remoteEnabled": 956
+  },
+  "matches_original": true
+}

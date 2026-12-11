@@ -1,0 +1,1 @@
+Host-rendered previews of the actual TFT renderer using Adafruit font bitmaps, scaled 2x without smoothing. Sensor readings, network and code are synthetic test data. The setup QR has been decoded independently and matches the displayed test network/code. These images are not photographs or evidence of a connected device.
