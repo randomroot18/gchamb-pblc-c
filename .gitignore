@@ -4,3 +4,6 @@
 **/*.map
 **/__pycache__/
 **/*.sqlite3
+shunya/build/
+shunya/Shunya/build/
+.DS_Store

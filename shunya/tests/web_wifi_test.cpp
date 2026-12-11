@@ -24,6 +24,11 @@ int main(int argc,char**argv){
  saveOK=false;server.request(HTTP_POST,"/api/name","{\"name\":\"New\"}");assert(server.code==503&&strcmp(sys.name,"New"));
  server.request(HTTP_POST,"/api/config","{\"temperature_target\":29}");assert(server.code==503&&desired.temperature_target==27);
  saveOK=true;server.request(HTTP_POST,"/api/config","{\"temperature_target\":29}");assert(server.code==200&&desired.temperature_target==29);
+ // 1.0.6 lower-sensor setting: own blob, validated, can be sent alone or with climate fields.
+ server.request(HTTP_POST,"/api/config","{\"bottom_sensor\":\"bogus\"}");assert(server.code==400&&extStores==0);
+ server.request(HTTP_POST,"/api/config","{\"bottom_weight\":60}");assert(server.code==400&&extStores==0);
+ server.request(HTTP_POST,"/api/config","{\"bottom_sensor\":\"ignored\"}");assert(server.code==200&&extStores==1&&desiredExt.bottom_use==BOTTOM_IGNORED&&desired.temperature_target==29);
+ server.request(HTTP_POST,"/api/config","{\"bottom_sensor\":\"use\",\"bottom_weight\":10,\"temperature_target\":28}");assert(server.code==200&&desiredExt.bottom_use==BOTTOM_FULL&&desiredExt.bottom_weight_pct==10&&desired.temperature_target==28);
  server.request(HTTP_POST,"/api/factory-reset","{\"confirm\":\"RESET\"}");assert(server.code==401&&resets==0);
  server.request(HTTP_POST,"/api/factory-reset","{\"confirm\":\"RESET\"}","application/json",true);assert(server.code==202&&resets==1);
  std::cout<<"PASS: actual web/Wi-Fi handlers, every captive probe, portal escaping/size, persistence errors, auth, deferred AP switching/rescan, wrong-password recovery and offline retries\n";

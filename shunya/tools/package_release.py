@@ -1,34 +1,33 @@
 #!/usr/bin/env python3
-"""Stage candidates locally. This script never publishes or edits a remote manifest."""
+"""Stage an OTA release into the repository's served path. Never pushes.
+
+  python3 tools/package_release.py --branch dev    # bench test: bench unit's OTA URL points at .../dev/...
+  python3 tools/package_release.py --branch main   # field release: what installed 1.0.5 units poll
+
+The 1.0.5 updater reads https://raw.githubusercontent.com/randomroot18/gchamb-pblc-c/main/firmware/stable/manifest.json
+(no redirects, Content-Length, <=4096 B, family shunya-chamber, numeric X.Y.Z newer, image <1,835,008 B with marker).
+"""
 from pathlib import Path
-import hashlib
-import json
-import shutil
-import subprocess
-import sys
-root = Path(__file__).resolve().parents[1]
-binary = root / 'build/Shunya.ino.bin'
+import argparse, hashlib, json, re, shutil, subprocess, sys
+root = Path(__file__).resolve().parents[1]          # shunya/
+repo = root.parent                                   # repository root (served by raw.githubusercontent.com)
+ap = argparse.ArgumentParser()
+ap.add_argument('--branch', required=True, choices=['dev', 'main'])
+a = ap.parse_args()
+version = re.search(r'#define FW_VERSION "([0-9.]+)"', (root/'Shunya/config.h').read_text()).group(1)
+binary = root/'build/Shunya.ino.bin'
 if not binary.exists():
-    raise SystemExit('Compile before staging release candidates')
-dest = root / 'firmware/stable/1.0.5/Shunya.ino.bin'
+    raise SystemExit('Compile first (./build.sh)')
+dest = repo/f'firmware/stable/{version}/Shunya.ino.bin'
 dest.parent.mkdir(parents=True, exist_ok=True)
 shutil.copy2(binary, dest)
-url = 'https://raw.githubusercontent.com/randomroot18/gchamb-pblc-c/main/firmware/stable/1.0.5/Shunya.ino.bin'
-for channel, extra in [('stable', []), ('ujjain', ['--legacy-bridge'])]:
-    subprocess.run([sys.executable, str(root/'make_manifest.py'), str(dest), '--url', url, '--output', str(root/f'firmware/{channel}/manifest.json'), *extra], check=True)
-rows = []
-for folder in ['build', 'firmware', 'Shunya/src/qrcode']:
-    for p in sorted((root/folder).rglob('*')):
-        if p.is_file():
-            rows.append(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(root)}')
-(root/'SHA256SUMS.txt').write_text('\n'.join(rows)+'\n')
+url = f'https://raw.githubusercontent.com/randomroot18/gchamb-pblc-c/{a.branch}/firmware/stable/{version}/Shunya.ino.bin'
+subprocess.run([sys.executable, str(root/'make_manifest.py'), str(dest), '--url', url, '--version', version,
+                '--output', str(repo/'firmware/stable/manifest.json')], check=True)
+b = binary.read_bytes()
 (root/'RELEASE_GATE.json').write_text(json.dumps({
-    'version': '1.0.5', 'published': False, 'field_release_approved': False,
-    'application_bytes': binary.stat().st_size,
-    'application_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-    'hardware_tests': 'NOT RUN - physical device required',
-    'runtime_heap_above_100000': 'UNVERIFIED',
-    'ota_104_to_105_real_settings': 'UNVERIFIED',
-    'rtc_brownout_retention': 'UNVERIFIED'
+    'version': version, 'branch': a.branch, 'application_bytes': len(b),
+    'application_sha256': hashlib.sha256(b).hexdigest(),
+    'bench_flash': 'PENDING', 'bench_ota_105_to_106_via_dev': 'PENDING', 'rollback_forced_failure': 'PENDING',
 }, indent=2)+'\n')
-print('Local release candidates staged. Bench approval is still required before publication.')
+print(f'Staged {version} for {a.branch}: {dest.relative_to(repo)} + firmware/stable/manifest.json. Commit with git add -f (bins are gitignored).')

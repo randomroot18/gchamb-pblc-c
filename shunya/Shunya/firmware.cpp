@@ -18,6 +18,7 @@
 Settings settings;
 SystemConfig& sys=settings.system;
 Config& desired=settings.climate;
+ExtConfig desiredExt;
 WebServer server(80);
 QueueHandle_t commandQueue=nullptr,sampleQueue=nullptr,netQueue=nullptr,netResults=nullptr;
 char deviceId[20]="",hostName[32]="",apName[32]="",apPassword[20]="",apiKey[33]="";
@@ -57,7 +58,7 @@ static void writeOutputs(const Outputs& o){
   if(!o.exhaust)gpio_set_level((gpio_num_t)PIN_EXHAUST,1);
   gpio_set_level((gpio_num_t)PIN_SPARE,1);
   if(o.heat)gpio_set_level((gpio_num_t)PIN_HEAT,0);
-  if(o.hum&&!o.heat)gpio_set_level((gpio_num_t)PIN_HUM,0);
+  if(o.hum)gpio_set_level((gpio_num_t)PIN_HUM,0); // 1.0.6: humidifier may run with the heater
   if(o.mist&&!o.heat&&!o.hum)gpio_set_level((gpio_num_t)PIN_MIST,0);
   if(o.exhaust&&!o.heat&&!o.mist&&!o.hum)gpio_set_level((gpio_num_t)PIN_EXHAUST,0);
 }
@@ -74,6 +75,7 @@ void eventsJson(JsonDocument& d){
   JsonArray a=d["events"].to<JsonArray>();for(uint32_t i=0;i<count;++i){auto o=a.add<JsonObject>();o["uptime_ms"]=copy[i].uptime;o["epoch"]=copy[i].epoch;o["type"]=copy[i].type;o["message"]=copy[i].message;}
 }
 bool sendCommand(CommandType type,const Config* c){Command cmd;cmd.type=type;if(c)cmd.cfg=*c;return commandQueue&&xQueueSend(commandQueue,&cmd,0)==pdTRUE;}
+bool sendExt(const ExtConfig& e){Command cmd;cmd.type=CommandType::EXT;cmd.ext=e;return commandQueue&&xQueueSend(commandQueue,&cmd,0)==pdTRUE;}
 static void invalidSetting(const char* key){
  char msg[112]="";snprintf(msg,sizeof(msg),"SETTINGS: %s invalid, using default",key);Serial.println(msg);event("SETTINGS",msg);
 }
@@ -85,6 +87,18 @@ static bool writeBlob(const char* ns,uint32_t schema,const void* data,size_t siz
 bool storeClimate(const Config& c){return writeBlob("uj-climate",SCHEMA,&c,sizeof(c));}
 bool storeSystem(const SystemConfig& c){return writeBlob("uj-system",SYSTEM_SCHEMA,&c,sizeof(c));}
 bool saveClimate(){return storeClimate(desired);}
+bool storeExt(const ExtConfig& e){return validExt(e)&&writeBlob("sh-ext",EXT_SCHEMA,&e,sizeof(e));}
+static void loadExt(){
+ // Absent on first boot after the 1.0.5 -> 1.0.6 update: defaults (bottom RH ignored, bottom temperature at 25%).
+ desiredExt=ExtConfig();Preferences p;bool ok=false;
+ if(p.begin("sh-ext",true)){
+  if(p.isKey("schema")&&p.isKey("cfg")&&p.isKey("crc")&&p.getUInt("schema",0)==EXT_SCHEMA&&p.getBytesLength("cfg")==sizeof(ExtConfig)){
+   ExtConfig e;if(p.getBytes("cfg",&e,sizeof(e))==sizeof(e)&&p.getUInt("crc",0)==chamber::checksum(&e,sizeof(e))&&validExt(e)){desiredExt=e;ok=true;}
+  }
+  p.end();
+ }
+ if(!ok){Serial.println("SETTINGS: ext defaults (bottom RH ignored)");storeExt(desiredExt);}
+}
 bool saveSystem(){return storeSystem(sys);}
 static void loadSettings(){
  settings=Settings();Preferences p;bool climateOK=false,systemOK=false,repairClimate=false,repairSystem=false;
@@ -101,6 +115,7 @@ static void loadSettings(){
  if(!strcmp(sys.otaUrl,"https://raw.githubusercontent.com/randomroot18/gchamb-pblc-c/main/firmware/ujjain/manifest.json")){strlcpy(sys.otaUrl,DEFAULT_OTA_MANIFEST_URL,sizeof(sys.otaUrl));repairSystem=true;}
  if(repairClimate)saveClimate();if(repairSystem)saveSystem();
  if(p.begin("uj-safety",true)){if(p.isKey("hot"))hotStored=p.getBool("hot",false);if(p.isKey("revision"))lastRevision=p.getULong64("revision",0);p.end();}
+ loadExt();
  Serial.println("SETTINGS: ready");
 }
 static bool initSensor(Adafruit_SHT4x*& sensor,TwoWire& bus){
@@ -121,7 +136,7 @@ static uint32_t flagBits(const Controller& c,uint32_t n){
 }
 static void controlTask(void*){
   esp_task_wdt_add(nullptr);
-  Controller c(millis());c.cfg=desired;c.hot=hotStored;
+  Controller c(millis());c.cfg=desired;c.ext=desiredExt;c.hot=hotStored;
   Wire.begin(21,22,100000);bottomBus.begin(32,33,100000);Wire.setTimeOut(30);bottomBus.setTimeOut(30);
   bool tBegin=initSensor(topSensor,Wire),bBegin=initSensor(bottomSensor,bottomBus);
   uint32_t tTry=millis(),bTry=millis(),lastRead=millis()-SENSOR_MS,lastSample=millis();
@@ -141,6 +156,7 @@ static void controlTask(void*){
         case CommandType::OTA_ON:c.ota=true;break;
         case CommandType::OTA_OFF:c.ota=false;break;
         case CommandType::SHUTDOWN:c.shutdown=true;break;
+        case CommandType::EXT:c.applyExt(cmd.ext);break;
       }
     }
     bool sampled=elapsed(n,lastRead)>=SENSOR_MS;
@@ -150,8 +166,9 @@ static void controlTask(void*){
       if(oldT!=c.top.healthy){event(c.top.healthy?"NOTICE":"FAULT",c.top.healthy?"TOP sensor recovered / qualified":"TOP sensor offline - heating disabled");if(c.top.healthy)notice("SENSOR RECOVERED - TOP");}
       if(oldB!=c.bottom.healthy){event(c.bottom.healthy?"NOTICE":"FAULT",c.bottom.healthy?"BOTTOM sensor recovered / qualified":"BOTTOM sensor offline - heating disabled");if(c.bottom.healthy)notice("SENSOR RECOVERED - BOTTOM");}
     }
-    State before=c.state;Outputs oldOut=c.out;c.tick(n);writeOutputs(c.out);
-    if(before!=c.state){event("STATE",c.reason);if(before==State::MISTING)notice("MIST COMPLETE");if(before==State::HEATING&&c.average(n)>=c.cfg.temperature_target)notice("TARGET REACHED");}
+    State before=c.state;Outputs oldOut=c.out;bool oldSkip=c.mistSkipped;c.tick(n);writeOutputs(c.out);
+    if(c.mistSkipped&&!oldSkip)event("STATE","Mist skipped - humidity already at/above high limit");
+    if(before!=c.state){event("STATE",c.reason);if(before==State::MISTING)notice("MIST COMPLETE");if(before==State::HEATING&&c.controlT(n)>=c.cfg.temperature_target)notice("TARGET REACHED");}
     if(oldOut.heat&&!c.out.heat)event("OUTPUT","Heater OFF");
     if(!oldOut.heat&&c.out.heat)event("OUTPUT","Heater ON");
     if(c.hot!=oldHot){event(c.hot?"FAULT":"NOTICE",c.hot?"HIGH TEMPERATURE - heater locked out":"Temperature recovered for 120 seconds");oldHot=c.hot;}
@@ -181,8 +198,9 @@ static void bannerFor(const Snapshot& s,char* text,size_t size,const char*& kind
   else if(!c.any(s.now)){msg="BOTH SENSORS OFFLINE / VALIDATING";kind="fault";}
   else {
     kind="advisory";
-    if(!c.both(s.now))msg="SENSOR DEGRADED - HEAT DISABLED";
-    else if(!c.heatReady(s.now))msg="SENSOR READ GLITCH - HEAT DISABLED";
+    if(!c.top.usable(s.now))msg="TOP SENSOR OFFLINE - HEAT DISABLED";
+    else if(!c.heatReady(s.now))msg="TOP SENSOR READ GLITCH - HEAT PAUSED";
+    else if(!c.bottom.usable(s.now)&&c.ext.bottom_use!=BOTTOM_IGNORED)msg="BOTTOM SENSOR OFFLINE - TOP ONLY";
     else if(c.purgeIneffective)msg="HIGH RH - PURGE INEFFECTIVE";
     else if(c.mistPending)msg="MIST DELAYED - REQUEST RETAINED";
     else if(c.disagreement)msg="SENSOR DISAGREEMENT";
@@ -199,6 +217,53 @@ static void bannerFor(const Snapshot& s,char* text,size_t size,const char*& kind
   strlcpy(text,msg,size);
 }
 #include "tft_ui.h"
+// ---- Display self-heal (1.0.6) ----------------------------------------------
+// 1.0.5 initialised the ILI9341 once. A supply dip or relay transient can reset
+// the panel controller, which then shows a white screen until reboot. Read back
+// the display power mode; if it changes, re-initialise and redraw everything.
+// If the MISO line is not wired (readback unavailable), re-initialise blindly.
+static bool tftReadback=false;static uint8_t tftMode=0,tftBad=0;static uint32_t tftCheckAt=0,tftInitAt=0;static uint32_t tftReinits=0;
+static void tftInit(){tft.begin(TFT_HZ);tft.setRotation(0);tftInitAt=millis();}
+static void tftProbe(){
+  uint8_t m=tft.readcommand8(ILI9341_RDMODE);tftReadback=m!=0x00&&m!=0xFF;tftMode=m;
+  Serial.printf("TFT: power mode 0x%02X; %s\n",m,tftReadback?"readback self-heal active":"no readback (MISO?) - blind re-init every 5 min");
+}
+static void tftService(){
+  uint32_t n=millis();if(elapsed(n,tftCheckAt)<TFT_CHECK_MS)return;tftCheckAt=n;
+  bool reinit=false;
+  if(tftReadback){uint8_t m=tft.readcommand8(ILI9341_RDMODE);if(m!=tftMode){if(++tftBad>=2)reinit=true;}else tftBad=0;
+    if(reinit){char msg[64]="";snprintf(msg,sizeof(msg),"Display reset detected (mode 0x%02X); redrawn",m);event("DISPLAY",msg);}}
+  else if(elapsed(n,tftInitAt)>=TFT_BLIND_REINIT_MS)reinit=true;
+  if(reinit){tftBad=0;++tftReinits;tftInit();tftDirty=true;}
+}
+// ---- OTA rollback guard (1.0.6) ---------------------------------------------
+// The bootloader already supports rollback, but Arduino marked every new image
+// valid at boot. Defer that: confirm only after OTA_CONFIRM_MS of normal running
+// AND one HTTPS exchange (so the next update path is proven). Otherwise return
+// to the previous image (1.0.5) after a safe heater cooldown.
+extern "C" bool verifyRollbackLater(){return true;}
+static bool otaPending=false,otaRollback=false;
+static void rollbackBegin(){
+  const esp_partition_t* run=esp_ota_get_running_partition();esp_ota_img_states_t st;
+  otaPending=run&&esp_ota_get_state_partition(run,&st)==ESP_OK&&st==ESP_OTA_IMG_PENDING_VERIFY;
+  if(otaPending)Serial.println("OTA: new image pending verification");
+}
+static bool httpsProven(){
+  if(ntfyResult=="ntfy delivered")return true;
+  if(otaResult.startsWith("No newer update")||(otaResult.startsWith("Update ")&&otaResult.indexOf("available")>0))return true;
+  int code=0;return sscanf(otaResult.c_str(),"Manifest error %d",&code)==1&&code>0; // an HTTP status means TLS worked
+}
+static void rollbackService(const Snapshot& s){
+  if(!otaPending)return;uint32_t up=(uint32_t)(s.uptime);
+  if(!otaRollback&&up>=OTA_CONFIRM_MS&&s.controlReady&&httpsProven()){
+    if(esp_ota_mark_app_valid_cancel_rollback()==ESP_OK){otaPending=false;event("OTA","Update confirmed; " FW_VERSION " kept");Serial.println("OTA: image confirmed");}
+    return;
+  }
+  if(!otaRollback&&up>=OTA_CONFIRM_DEADLINE_MS){
+    if(sendCommand(CommandType::SHUTDOWN)){otaRollback=true;event("OTA","No HTTPS within 15 min; rolling back after cooldown");}
+  }
+  if(otaRollback&&s.c.shutdown&&s.c.safeToReboot(s.now)){markIntentionalRestart();esp_ota_mark_app_invalid_rollback_and_reboot();}
+}
 bool requestRestart(){if(!sendCommand(CommandType::SHUTDOWN))return false;restartPending=true;event("SYSTEM","Restart scheduled after heater cooldown");return true;}
 bool requestFactoryReset(){if(!requestRestart())return false;factoryPending=true;return true;}
 void firmwareSetup(){
@@ -206,7 +271,7 @@ void firmwareSetup(){
   Serial.begin(115200);bootDiagnosticsPrime();
   const auto* run=esp_ota_get_running_partition();
   Serial.printf("Shunya %s reset %s boot %lu partition %s\n",FW_VERSION,resetReasonName(esp_reset_reason()),(unsigned long)earlyBootCount(),run?run->label:"unknown");
-  screenSPI.begin(TFT_SCK,TFT_MISO,TFT_MOSI,TFT_CS);tft.begin(TFT_HZ);tft.setRotation(0);drawBootDisplay();uint32_t screenAt=millis();
+  screenSPI.begin(TFT_SCK,TFT_MISO,TFT_MOSI,TFT_CS);tftInit();drawBootDisplay();tftProbe();uint32_t screenAt=millis();rollbackBegin();
   bootDiagnosticsBegin();if(safeMode){drawRecoveryDisplay();return;}
   uint64_t mac=ESP.getEfuseMac();char suffix[5]="";formatDeviceIdentity(mac,deviceId,suffix);
   snprintf(hostName,sizeof(hostName),"shunya-%s",suffix);snprintf(apName,sizeof(apName),"Shunya-Setup-%s",suffix);
@@ -232,10 +297,12 @@ void firmwareLoop(){
   Snapshot s=snapshot();
   if(s.controlReady&&s.c.hot!=hotStored){Preferences p;if(p.begin("uj-safety",false)){if(p.putBool("hot",s.c.hot)==1)hotStored=s.c.hot;p.end();}}
   if(restartPending&&s.controlReady&&s.c.shutdown&&s.c.safeToReboot(s.now)){
-    bool ok=true;if(factoryPending){Preferences p;for(const char* ns:{"uj-climate","uj-system","uj-auth"}){if(!p.begin(ns,false)){ok=false;continue;}if(!p.clear())ok=false;p.end();}}
+    bool ok=true;if(factoryPending){Preferences p;for(const char* ns:{"uj-climate","uj-system","uj-auth","sh-ext"}){if(!p.begin(ns,false)){ok=false;continue;}if(!p.clear())ok=false;p.end();}}
     if(ok){event("SYSTEM","Restarting; outputs OFF");markIntentionalRestart();ESP.restart();}
     else{restartPending=factoryPending=false;notice("RESET FAILED - STORAGE ERROR");event("FAULT","Reset could not clear settings; safe hold retained");}
   }
+  rollbackService(s);
+  tftService();
   if(elapsed(millis(),lastDisplay)>=120){lastDisplay=millis();drawDisplay(s);}
   if(!fsOK&&!fsFailEvent){event("ADVISORY","Persistent history unavailable; RAM logging continues");fsFailEvent=true;}
   delay(2);
@@ -253,12 +320,14 @@ void statusJson(JsonDocument& d,bool secrets){
  d["device_id"]=deviceId;d["name"]=sys.name;d["version"]=FW_VERSION;d["banner"]=FW_BANNER;d["family"]=FW_DEVICE_FAMILY;d["uptime_ms"]=s.uptime;d["state"]=stateName(c.state);d["reason"]=c.reason;d["notice"]="";
  char note[112]="";portENTER_CRITICAL(&eventMux);strlcpy(note,elapsed(millis(),transientAt)<5000?transient:"",sizeof(note));portEXIT_CRITICAL(&eventMux);d["notice"]=note;
  auto sensor=[&](const char* name,const Sensor& v){auto o=d[name].to<JsonObject>();bool valid=v.usable(s.now);o["healthy"]=v.healthy;o["fresh"]=v.fresh;o["valid"]=valid;o["temperature"]=valid?v.t:NAN;o["rh"]=valid?v.rh:NAN;o["consecutive_good"]=v.good;o["consecutive_bad"]=v.bad;};
- sensor("top",c.top);sensor("bottom",c.bottom);d["average"]=c.average(s.now);d["rh_low"]=c.low(s.now);d["rh_high"]=c.high(s.now);d["temperature_spread"]=c.both(s.now)?fabs(c.top.t-c.bottom.t):NAN;d["rh_spread"]=c.both(s.now)?fabs(c.top.rh-c.bottom.rh):NAN;
+ sensor("top",c.top);sensor("bottom",c.bottom);d["average"]=c.average(s.now);d["control_temperature"]=c.controlT(s.now);
+ {auto b=d["bottom_sensor"].to<JsonObject>();b["use"]=bottomUseName(c.ext.bottom_use);b["weight_pct"]=c.ext.bottom_use==BOTTOM_IGNORED?0:c.ext.bottom_weight_pct;b["temperature_used"]=c.bottomT(s.now);b["rh_used"]=c.bottomRH(s.now);}
+ d["heat_on_below"]=c.cfg.temperature_target-HEAT_ON_BELOW;d["heat_off_above"]=c.cfg.temperature_target+HEAT_OFF_ABOVE;d["heat_ceiling_top"]=c.cfg.temperature_target+c.cfg.top_margin;d["rh_low"]=c.low(s.now);d["rh_high"]=c.high(s.now);d["temperature_spread"]=c.both(s.now)?fabs(c.top.t-c.bottom.t):NAN;d["rh_spread"]=c.both(s.now)?fabs(c.top.rh-c.bottom.rh):NAN;
  auto o=d["outputs"].to<JsonObject>();o["heater"]=c.out.heat;o["humidifier"]=c.out.hum;o["mist"]=c.out.mist;o["exhaust"]=c.out.exhaust;
  const StatusView view=statusView(c,s.now);
 #define V(x) d[#x]=view.x
  V(heat_lock_remaining_sec);V(water_lock_remaining_sec);V(state_elapsed_sec);V(mist_remaining_sec);V(hum_runtime_remaining_sec);V(purge_remaining_sec);V(purge_cooldown_remaining_sec);
- V(heat_runtime_remaining_sec);V(fae_remaining_sec);V(hum_pause_remaining_sec);V(preheat_settle_remaining_sec);
+ V(heat_runtime_remaining_sec);V(heat_rest_remaining_sec);V(fae_remaining_sec);V(hum_pause_remaining_sec);V(preheat_settle_remaining_sec);
 #undef V
  auto blocked=d["blocked_by"].to<JsonObject>();const char* actuator[]={"heater","humidifier","mist","exhaust"};
  for(int i=0;i<4;++i){if(view.blocked_by[i])blocked[actuator[i]]=view.blocked_by[i];else blocked[actuator[i]]=nullptr;}
@@ -269,11 +338,14 @@ void statusJson(JsonDocument& d,bool secrets){
  d["mist_next_sec"]=c.cfg.mist_period_min?std::max<int64_t>(0,(int64_t)c.cfg.mist_period_min*60-elapsed(s.now,c.mistDueAt)/1000):-1;
  d["water_locked"]=c.waterLocked(s.now);d["heat_locked"]=c.heatLocked(s.now);d["manual_humidifier"]=c.manualHum;d["manual_exhaust"]=c.manualExhaust;
  JsonArray faults=d["faults"].to<JsonArray>();if(c.hot)faults.add("HIGH TEMPERATURE - HEATER LOCKED OUT");if(!c.any(s.now))faults.add("BOTH SENSORS OFFLINE / VALIDATING - ALL OUTPUTS DISABLED");
- JsonArray advice=d["advisories"].to<JsonArray>();if(c.any(s.now)&&!c.both(s.now))advice.add("SENSOR DEGRADED - HEATING DISABLED; WATER/EXHAUST USE REMAINING SENSOR");else if(c.both(s.now)&&!c.heatReady(s.now))advice.add("SENSOR READ GLITCH - HEATING DISABLED UNTIL FRESH READINGS");if(c.purgeIneffective)advice.add("HIGH HUMIDITY - PURGE INEFFECTIVE. Ambient humidity may be high. Check room humidity and exhaust airflow.");if(c.mistPending)advice.add("MIST DELAYED - request retained");if(c.disagreement)advice.add("SENSOR DISAGREEMENT - inspect placement");if(resetStreak>=3)advice.add("REPEATED RESETS - inspect power and diagnostics");if(!fsOK)advice.add("PERSISTENT HISTORY UNAVAILABLE");
+ JsonArray advice=d["advisories"].to<JsonArray>();if(!c.top.usable(s.now))advice.add("TOP SENSOR OFFLINE - HEATING DISABLED (top is the heater ceiling sensor)");else if(!c.heatReady(s.now))advice.add("TOP SENSOR READ GLITCH - HEATING PAUSED UNTIL FRESH READINGS");if(!c.bottom.usable(s.now)&&c.ext.bottom_use!=BOTTOM_IGNORED)advice.add("BOTTOM SENSOR OFFLINE - control uses the top sensor only");
+ if(c.ext.bottom_use==BOTTOM_RH_IGNORED)advice.add("BOTTOM HUMIDITY DISREGARDED - humidity control uses the top sensor; bottom temperature counts at a low weight");else if(c.ext.bottom_use==BOTTOM_IGNORED)advice.add("BOTTOM SENSOR DISREGARDED - all control uses the top sensor");if(c.purgeIneffective)advice.add("HIGH HUMIDITY - PURGE INEFFECTIVE. Ambient humidity may be high. Check room humidity and exhaust airflow.");if(c.mistPending)advice.add("MIST DELAYED - request retained");if(c.disagreement)advice.add("SENSOR DISAGREEMENT - inspect placement");if(resetStreak>=3)advice.add("REPEATED RESETS - inspect power and diagnostics");if(!fsOK)advice.add("PERSISTENT HISTORY UNAVAILABLE");
  bool online=WiFi.status()==WL_CONNECTED;if(!online)advice.add("WI-FI OFFLINE - chamber control continues normally");if(updateAvailable)advice.add("UPDATE AVAILABLE - installation requires approval");if(!netBusy&&(ESP.getFreeHeap()<LOW_HEAP_WARN||ESP.getMaxAllocHeap()<LOW_BLOCK_WARN))advice.add("LOW MEMORY - updates and notifications may fail");
- configJson(d["config"].to<JsonObject>(),c.cfg);configJson(d["saved_config"].to<JsonObject>(),desired);
+ {auto cfg=d["config"].to<JsonObject>();configJson(cfg,c.cfg);cfg["bottom_sensor"]=bottomUseName(c.ext.bottom_use);cfg["bottom_weight"]=c.ext.bottom_weight_pct;}
+ {auto cfg=d["saved_config"].to<JsonObject>();configJson(cfg,desired);cfg["bottom_sensor"]=bottomUseName(desiredExt.bottom_use);cfg["bottom_weight"]=desiredExt.bottom_weight_pct;}
  auto w=d["wifi"].to<JsonObject>();w["connected"]=online;w["ip"]=online?WiFi.localIP().toString():"";w["ssid"]=sys.ssid;w["rssi"]=online?WiFi.RSSI():0;w["ap_active"]=apActive;w["ap_name"]=apName;w["hostname"]=hostName;
  const auto* run=esp_ota_get_running_partition();const auto* target=esp_ota_get_next_update_partition(nullptr);auto u=d["ota"].to<JsonObject>();u["running_partition"]=run?run->label:"?";u["target_partition"]=target?target->label:"NONE - OTA unavailable";u["slot_bytes"]=target?target->size:0;u["available"]=updateAvailable;u["version"]=availableUpdate.version;u["result"]=otaResult;u["busy"]=netBusy;u["approved"]=otaApproved;
  bootDiagnosticsJson(d);d["free_heap"]=ESP.getFreeHeap();d["min_heap"]=ESP.getMinFreeHeap();d["max_alloc_heap"]=ESP.getMaxAllocHeap();d["ntfy"]=ntfyResult;d["core_version"]=ESP_ARDUINO_VERSION_STR;d["history_persistent"]=fsOK;d["last_remote_revision"]=lastRevision;d["hard_temperature_limit"]=HARD_TEMP_C;
+ {auto t=d["display"].to<JsonObject>();t["readback"]=tftReadback;t["mode"]=tftMode;t["reinits"]=tftReinits;}d["ota_pending_verify"]=otaPending;
  if(secrets){auto settings=d["system"].to<JsonObject>();settings["ota_url"]=sys.otaUrl;settings["ota_min"]=sys.otaMin;settings["remote_enabled"]=sys.remoteEnabled;settings["remote_url"]=sys.remoteUrl;settings["remote_sec"]=sys.remoteSec;settings["token_configured"]=sys.token[0]!=0;}
 }

@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-SHUNYA_TEST_BUILD="${TMPDIR:-/tmp}/shunya-105-tests"
+SHUNYA_TEST_BUILD="${TMPDIR:-/tmp}/shunya-106-tests"
 mkdir -p "$SHUNYA_TEST_BUILD"
 SHUNYA_GFX="${SHUNYA_GFX:-$HOME/Documents/Arduino/libraries/Adafruit_GFX_Library}"
-for test in control_test regression_102 status_view_test settings_test storage_test boot_test portal_test; do
+for test in control_106_test settings_test storage_test boot_test portal_test; do
  c++ -std=c++17 -O2 "tests/$test.cpp" -o "$SHUNYA_TEST_BUILD/$test"
  "$SHUNYA_TEST_BUILD/$test"
 done

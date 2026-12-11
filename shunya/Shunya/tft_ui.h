@@ -22,14 +22,14 @@ static constexpr int SEN_Y=134,SEN_H=54,SEN1_X=6,SEN2_X=123,SEN_W=111;
 static constexpr int DEV_X=6,DEV_Y=194,DEV_W=228,DEV_H=100,DEV_ROWH=25;
 struct UiCache {
   char ip[40],status[32],heroT[20],targetT[20],targetRH[20];
-  char sensorT[2][20],sensorRH[2][20],devState[4][24],banner[112];
-  int8_t devOn[4];uint16_t linkDot,bannerColor;
+  char sensorT[2][20],sensorRH[2][20],sensorTag[2][20],devState[4][24],banner[112],banner2[48];
+  int8_t devOn[4];uint16_t linkDot,bannerColor,sensorColor[2];
 } ui;
 static void resetUiCache(){
   memset(&ui,0,sizeof(ui));
   // A nonprinting sentinel forces each first draw, including blank banner cells.
-  ui.ip[0]=ui.status[0]=ui.heroT[0]=ui.targetT[0]=ui.targetRH[0]=ui.banner[0]=1;
-  for(int i=0;i<2;++i)ui.sensorT[i][0]=ui.sensorRH[i][0]=1;
+  ui.ip[0]=ui.status[0]=ui.heroT[0]=ui.targetT[0]=ui.targetRH[0]=ui.banner[0]=ui.banner2[0]=1;
+  for(int i=0;i<2;++i){ui.sensorT[i][0]=ui.sensorRH[i][0]=ui.sensorTag[i][0]=1;ui.sensorColor[i]=0xffff;}
   for(int i=0;i<4;++i){ui.devOn[i]=-1;ui.devState[i][0]=1;}
   ui.linkDot=ui.bannerColor=0xffff;
 }
@@ -59,7 +59,7 @@ static void drawStaticDisplayFrame(){
   clearDisplayFrame();
   drawTinyLabel(24,8,FW_VERSION,C_TX,C_BG);tft.drawFastHLine(6,28,228,C_BORDER);
   drawCard(HERO_X,HERO_Y,HERO_W,HERO_H);
-  drawTinyLabel(18,44,"AVERAGE C",C_DIM,C_CARD);
+  drawTinyLabel(18,44,"CONTROL C",C_DIM,C_CARD);
   drawTinyLabel(156,67,"TEMP TARGET",C_FAINT,C_CARD);
   drawTinyLabel(156,97,"RH TARGET",C_FAINT,C_CARD);
   drawCard(SEN1_X,SEN_Y,SEN_W,SEN_H);drawCard(SEN2_X,SEN_Y,SEN_W,SEN_H);
@@ -106,45 +106,71 @@ static const char* stateWord(State s){
   case State::PREHEAT_PURGE:case State::HIGH_RH_PURGE:return "PURGING";case State::FAE:return "VENTING";case State::BOOT_SAFE:return "STARTING";case State::OTA_SAFE:return "UPDATE / RESTART";default:return stateName(s);}
 }
 // Caller supplies one immutable snapshot. No sensor reads, snapshot() or climate mutation here.
+// Set by the panel health check after a re-initialisation: forces a full redraw.
+static bool tftDirty=false;
+// Caller supplies one immutable snapshot. No sensor reads, snapshot() or climate mutation here.
 static void drawDisplay(const Snapshot& s){
   static int screen=-1;static char wifiText[112]="";bool online=WiFi.status()==WL_CONNECTED;int wanted=wifiScreenMode();
+  if(tftDirty){tftDirty=false;screen=-1;wifiText[0]=0;}
   char current[112]="";snprintf(current,sizeof(current),"%s|%s",wifiScreenTitle(),wifiScreenMessage());
   if(screen!=wanted||(wanted==2&&strcmp(current,wifiText))){screen=wanted;strlcpy(wifiText,current,sizeof(wifiText));if(screen==1)drawSetupDisplayFrame();else if(screen)drawWifiProgress(screen);else drawStaticDisplayFrame();resetUiCache();}
   const auto& c=s.c;char buf[112]="";const char* kind;bannerFor(s,buf,sizeof(buf),kind);
-  if(!buf[0]){snprintf(buf,sizeof(buf),"CODE %s   %s.local",apiKey,hostName);kind="";}
+  // Footer: line 1 = live advisory (or the code when nothing to report), line 2 = control code
+  // whenever line 1 is busy, so the code needed for update approval is always on screen.
+  char codeLine[48]="";snprintf(codeLine,sizeof(codeLine),"CODE %s  %s.local",apiKey,hostName);
+  const bool advisory=buf[0]!=0;
+  if(!advisory){strlcpy(buf,codeLine,sizeof(buf));kind="";}
   uint16_t bc=!strcmp(kind,"fault")?C_BAD:!strcmp(kind,"advisory")?C_AMBER:C_DIM;
-  bool changed=diff(ui.banner,buf);if(changed||bc!=ui.bannerColor){
-    ui.bannerColor=bc;char line[38]="";size_t len=std::min<size_t>(strlen(buf),74),split=std::min<size_t>(len,37);
-    memcpy(line,buf,split);line[split]=0;drawTextCell(6,299,228,10,line,nullptr,bc,C_BG,0);
-    size_t rest=len-split;memcpy(line,buf+split,rest);line[rest]=0;drawTextCell(6,309,228,10,line,nullptr,bc,C_BG,0);
-  }
+  if(diff(ui.banner,buf)||bc!=ui.bannerColor){ui.bannerColor=bc;char line[38]="";strlcpy(line,buf,sizeof(line));drawTextCell(6,299,228,10,line,nullptr,bc,C_BG,0);}
+  if(diff(ui.banner2,advisory?codeLine:""))drawTextCell(6,309,228,10,advisory?codeLine:"",nullptr,C_DIM,C_BG,0);
   if(screen)return; // Setup labels are drawn only on mode entry; banner still reflects live safety.
   const StatusView v=statusView(c,s.now);
   uint16_t dot=online?C_ON:apActive?C_AMBER:C_DIM;if(ui.linkDot!=dot){ui.linkDot=dot;tft.fillCircle(12,13,4,dot);}
   if(online)snprintf(buf,sizeof(buf),"%s",WiFi.localIP().toString().c_str());else if(apActive)snprintf(buf,sizeof(buf),"AP %s",apName);else snprintf(buf,sizeof(buf),"no wifi");
   if(diff(ui.ip,buf))drawTextCell(112,4,122,14,buf,nullptr,C_DIM,C_BG,2);
   if(diff(ui.status,stateWord(c.state)))drawTextCell(98,40,130,16,stateWord(c.state),nullptr,stateColor(c.state),C_CARD,2);
-  float avg=c.average(s.now);if(std::isfinite(avg))snprintf(buf,sizeof(buf),"%.1f",avg);else snprintf(buf,sizeof(buf),"--");
-  if(diff(ui.heroT,buf))drawTextCell(16,63,132,57,buf,&FreeSansBold24pt7b,std::isfinite(avg)?C_TX:C_BAD,C_CARD,0);
+  // Hero: the temperature the heater actually regulates (top-led, bottom at its weight).
+  float ct=c.controlT(s.now);if(std::isfinite(ct))snprintf(buf,sizeof(buf),"%.1f",ct);else snprintf(buf,sizeof(buf),"--");
+  if(diff(ui.heroT,buf))drawTextCell(16,63,132,57,buf,&FreeSansBold24pt7b,std::isfinite(ct)?C_TX:C_BAD,C_CARD,0);
   snprintf(buf,sizeof(buf),"%.1f C",c.cfg.temperature_target);if(diff(ui.targetT,buf))drawTextCell(154,78,74,18,buf,&FreeSansBold9pt7b,C_ACCENT,C_CARD,0);
   snprintf(buf,sizeof(buf),"%.0f%%",c.cfg.humidity_target);if(diff(ui.targetRH,buf))drawTextCell(154,107,74,18,buf,&FreeSansBold9pt7b,C_ACCENT,C_CARD,0);
+  // Sensor cards always show the raw readings. The tag says how each one is used.
   const Sensor* sensors[]={&c.top,&c.bottom};
   for(int i=0;i<2;++i){int x=i?SEN2_X:SEN1_X;bool ok=sensors[i]->usable(s.now);
+    bool tUsed=i==0||c.ext.bottom_use!=BOTTOM_IGNORED,rhUsed=i==0||c.ext.bottom_use==BOTTOM_FULL;
+    char tagText[20]="";uint16_t tagColor=C_DIM;
+    if(!ok){strlcpy(tagText,"OFFLINE",sizeof(tagText));tagColor=C_BAD;}
+    else if(i==0)snprintf(tagText,sizeof(tagText),c.bottomT(s.now)?"WT %u%%":"ONLY",(unsigned)(100-c.ext.bottom_weight_pct));
+    else if(!tUsed){strlcpy(tagText,"IGNORED",sizeof(tagText));tagColor=C_AMBER;}
+    else{snprintf(tagText,sizeof(tagText),"WT %u%%",(unsigned)c.ext.bottom_weight_pct);tagColor=rhUsed?C_DIM:C_AMBER;}
+    if(diff(ui.sensorTag[i],tagText)||ui.sensorColor[i]!=tagColor){ui.sensorColor[i]=tagColor;tft.fillRect(x+(i?50:30),SEN_Y+5,(i?58:78),10,C_CARD);drawTinyLabel(x+104-6*(int)strlen(tagText),SEN_Y+7,tagText,tagColor,C_CARD);}
     if(ok)snprintf(buf,sizeof(buf),"%.1f C",sensors[i]->t);else snprintf(buf,sizeof(buf),"--");
-    if(diff(ui.sensorT[i],buf))drawTextCell(x+10,SEN_Y+16,92,21,buf,&FreeSansBold12pt7b,ok?C_TX:C_BAD,C_CARD,0);
-    if(ok)snprintf(buf,sizeof(buf),"%.0f%% RH",sensors[i]->rh);else snprintf(buf,sizeof(buf),"offline");
-    if(diff(ui.sensorRH[i],buf))drawTextCell(x+10,SEN_Y+37,92,15,buf,&FreeSans9pt7b,ok?C_ACCENT:C_BAD,C_CARD,0);
+    char key[24];snprintf(key,sizeof(key),"%s%d",buf,(int)tUsed);
+    if(diff(ui.sensorT[i],key))drawTextCell(x+10,SEN_Y+16,92,21,buf,&FreeSansBold12pt7b,!ok?C_BAD:tUsed?C_TX:C_FAINT,C_CARD,0);
+    if(ok)snprintf(buf,sizeof(buf),rhUsed?"%.0f%% RH":"%.0f%% RH ignored",sensors[i]->rh);else snprintf(buf,sizeof(buf),"offline");
+    if(diff(ui.sensorRH[i],buf))drawTextCell(x+10,SEN_Y+37,92,15,buf,&FreeSans9pt7b,!ok?C_BAD:rhUsed?C_ACCENT:C_FAINT,C_CARD,0);
   }
   const bool on[]={c.out.heat,c.out.hum,c.out.mist,c.out.exhaust};const Mode modes[]={c.cfg.heater,c.cfg.humidifier,c.cfg.mist,c.cfg.exhaust};
-  for(int i=0;i<4;++i){int y=DEV_Y+i*DEV_ROWH;
+  auto mmss=[&](uint32_t sec){snprintf(buf+16,24,"%lu:%02lu",(unsigned long)sec/60,(unsigned long)sec%60);return buf+16;};
+  for(int i=0;i<4;++i){int y=DEV_Y+i*DEV_ROWH;const char* why=v.blocked_by[i];char text[24]="";
     if(ui.devOn[i]!=(int)on[i]){ui.devOn[i]=on[i];tft.fillCircle(21,y+DEV_ROWH/2,4,on[i]?C_ON:C_OFF);}
-    if(on[i]&&i==2)snprintf(buf,sizeof(buf),"ON %lus",(unsigned long)v.mist_remaining_sec);
-    else if(on[i])snprintf(buf,sizeof(buf),"ON");
-    else if(modes[i]==Mode::OFF)snprintf(buf,sizeof(buf),"OFF");
-    else if(i==0&&v.heat_lock_remaining_sec)snprintf(buf,sizeof(buf),"LOCK %lu:%02lu",(unsigned long)v.heat_lock_remaining_sec/60,(unsigned long)v.heat_lock_remaining_sec%60);
-    else if(i==2&&c.mistPending)snprintf(buf,sizeof(buf),"PENDING");
-    else if(i==2&&c.cfg.mist_period_min){auto next=remainingSec(s.now,c.mistDueAt,c.cfg.mist_period_min*60000);snprintf(buf,sizeof(buf),"%lu:%02lu",(unsigned long)next/60,(unsigned long)next%60);}
-    else snprintf(buf,sizeof(buf),"off");
-    if(diff(ui.devState[i],buf))drawTextCell(131,y+1,97,23,buf,&FreeSans9pt7b,on[i]?C_ON:C_DIM,C_CARD,2);
+    if(on[i]&&i==2)snprintf(text,sizeof(text),"ON %lus",(unsigned long)v.mist_remaining_sec);
+    else if(on[i])snprintf(text,sizeof(text),"ON");
+    else if(modes[i]==Mode::OFF)snprintf(text,sizeof(text),"OFF");
+    else if(why&&!strcmp(why,"startup lockout"))snprintf(text,sizeof(text),"START %s",mmss(v.heat_lock_remaining_sec));
+    else if(i==0){
+      if(!why)snprintf(text,sizeof(text),c.heatPending?"WAIT":"AT TEMP");
+      else if(!strcmp(why,"run-limit rest"))snprintf(text,sizeof(text),"REST %s",mmss(v.heat_rest_remaining_sec));
+      else if(!strcmp(why,"post-mist settle"))snprintf(text,sizeof(text),"MIST %s",mmss(v.heat_lock_remaining_sec));
+      else if(!strcmp(why,"top at ceiling"))snprintf(text,sizeof(text),"TOP LIMIT");
+      else if(!strncmp(why,"top sensor",10))snprintf(text,sizeof(text),"NO TOP");
+      else snprintf(text,sizeof(text),"WAIT");
+    }
+    else if(i==1&&why&&!strcmp(why,"high humidity"))snprintf(text,sizeof(text),"HIGH RH");
+    else if(i==1&&why&&!strcmp(why,"humidifier pause"))snprintf(text,sizeof(text),"PAUSE %s",mmss(v.hum_pause_remaining_sec));
+    else if(i==2&&c.mistPending)snprintf(text,sizeof(text),"PENDING");
+    else if(i==2&&c.cfg.mist_period_min){auto next=remainingSec(s.now,c.mistDueAt,c.cfg.mist_period_min*60000);snprintf(text,sizeof(text),"%lu:%02lu",(unsigned long)next/60,(unsigned long)next%60);}
+    else snprintf(text,sizeof(text),"off");
+    if(diff(ui.devState[i],text))drawTextCell(131,y+1,97,23,text,&FreeSans9pt7b,on[i]?C_ON:C_DIM,C_CARD,2);
   }
 }

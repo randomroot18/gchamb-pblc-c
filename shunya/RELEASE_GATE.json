@@ -1,11 +1,9 @@
 {
-  "version": "1.0.5",
-  "published": false,
-  "field_release_approved": false,
-  "application_bytes": 1395536,
-  "application_sha256": "d9bfd07823467a5460cd04f3e694d3c9394cd2aea8237caab49e96f6cc8ed862",
-  "hardware_tests": "NOT RUN - physical device required",
-  "runtime_heap_above_100000": "UNVERIFIED",
-  "ota_104_to_105_real_settings": "UNVERIFIED",
-  "rtc_brownout_retention": "UNVERIFIED"
+  "version": "1.0.6",
+  "branch": "dev",
+  "application_bytes": 1422800,
+  "application_sha256": "bec236e1bd7819976125bb5f6fa560c8444822f4d5cc4efe484eb02e9d4f0e8e",
+  "bench_flash": "PENDING",
+  "bench_ota_105_to_106_via_dev": "PENDING",
+  "rollback_forced_failure": "PENDING"
 }

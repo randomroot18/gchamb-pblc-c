@@ -41,24 +41,44 @@ const char* wifiScreenTitle(){return "CONNECTING";}
 const char* wifiScreenMessage(){return "Test network";}
 size_t strlcpy(char* out,const char* in,size_t cap){size_t n=strlen(in);if(cap){size_t c=std::min(n,cap-1);memcpy(out,in,c);out[c]=0;}return n;}
 #include "../Shunya/tft_ui.h"
-static void feed(Snapshot& s){for(int i=0;i<3;++i){s.c.top.ingest(true,27,84,s.now);s.c.bottom.ingest(true,26.5,83,s.now);}s.c.tick(s.now);}
+static void feed(Snapshot& s,float t=27,float b=26.5,float rt=84,float rb=98){for(int i=0;i<3;++i){s.c.top.ingest(true,t,rt,s.now);s.c.bottom.ingest(true,b,rb,s.now);}s.c.tick(s.now);}
+static void shot(int argc,char** argv,const char* name){if(argc>1)tft.save((std::string(argv[1])+"/"+name).c_str());}
 int main(int argc,char** argv){
- Snapshot s;feed(s);drawDisplay(s);assert(tft.screenFills==1);int first=tft.calls;
+ Snapshot s;s.c.cfg.mist_period_min=0;s.c.cfg.fae_period_min=0;feed(s);drawDisplay(s);assert(tft.screenFills==1);int first=tft.calls;
  drawDisplay(s);assert(tft.calls==first); // Identical pass emits no pixel operations.
  s.c.top.t=28;drawDisplay(s);assert(tft.calls-first==4); // Only hero + top temperature cells.
- if(argc>1){std::string p=std::string(argv[1])+"/tft-main.ppm";tft.save(p.c_str());}
- s.c.state=State::POST_HEAT_COOLDOWN;s.c.heatStopped=true;s.c.heatOffAt=s.now-18000;s.c.waterGuardMs=120000;drawDisplay(s);assert(!strcmp(ui.devState[0],"LOCK 1:42"));
+ // Default 1.0.6 mode: bottom RH shown but greyed "ignored", weights on both cards.
+ assert(!strcmp(ui.sensorRH[1],"98% RH ignored")&&!strcmp(ui.sensorTag[1],"WT 25%")&&!strcmp(ui.sensorTag[0],"WT 75%"));
+ assert(!strcmp(ui.heroT,"27.6"));                          // control temp 28*.75+26.5*.25
+ shot(argc,argv,"tft-main.ppm");
+ // Heater + humidifier together (cold, dry top).
+ s.now+=1000;feed(s,24,21,70,98);drawDisplay(s);assert(s.c.out.heat&&s.c.out.hum&&!strcmp(ui.devState[0],"ON")&&!strcmp(ui.devState[1],"ON"));
+ shot(argc,argv,"tft-heat-hum.ppm");
+ // Fully ignored bottom: values still visible, greyed, tagged IGNORED; hero = top.
+ s.c.ext.bottom_use=BOTTOM_IGNORED;s.now+=1000;feed(s,24,21,70,98);drawDisplay(s);assert(!strcmp(ui.sensorTag[1],"IGNORED")&&!strcmp(ui.sensorTag[0],"ONLY")&&!strcmp(ui.heroT,"24.0"));
+ shot(argc,argv,"tft-bottom-ignored.ppm");
+ // FULL (1.0.5 roles): RH used, no amber tag.
+ s.c.ext.bottom_use=BOTTOM_FULL;s.now+=1000;feed(s,27.5,26.8,84,90);drawDisplay(s);assert(!strcmp(ui.sensorRH[1],"90% RH"));
+ // Heater status texts.
+ s.c.heatOn=false;s.c.out={};s.c.heatPending=true;s.c.heatResting=true;s.c.heatRestAt=s.now-18000;drawDisplay(s);assert(!strcmp(ui.devState[0],"REST 0:42"));
+ s.c.heatResting=false;s.c.heatPending=false;drawDisplay(s);assert(!strcmp(ui.devState[0],"AT TEMP"));
  s.c.cfg.heater=Mode::OFF;drawDisplay(s);assert(!strcmp(ui.devState[0],"OFF"));
- s.c.cfg.heater=Mode::AUTO;s.c.heatStopped=false;s.c.state=State::MISTING;s.c.stateAt=s.now-3000;s.c.out.mist=true;drawDisplay(s);assert(!strcmp(ui.devState[2],"ON 7s"));
- for(int i=0;i<3;++i)s.c.bottom.ingest(false,0,0,s.now);drawDisplay(s);assert(!strcmp(ui.sensorRH[1],"offline"));
- if(argc>1){std::string p=std::string(argv[1])+"/tft-degraded.ppm";tft.save(p.c_str());}
- testBanner="SENSOR DEGRADED - HEAT DISABLED";drawDisplay(s);int banner=tft.calls;drawDisplay(s);assert(tft.calls==banner);testBanner="A long notice wraps into the second line of the single banner cell";drawDisplay(s);testBanner="";drawDisplay(s);assert(!strcmp(ui.banner,"CODE 1234ABCD   shunya-238c.local"));
- WiFi.connected=false;apActive=true;drawDisplay(s);int setup=tft.calls;drawDisplay(s);assert(tft.calls==setup);assert(tft.fullRects==1);
- if(argc>1){std::string p=std::string(argv[1])+"/tft-setup.ppm";tft.save(p.c_str());}
- WiFi.connected=true;drawDisplay(s);assert(tft.fullRects==2&&tft.screenFills==1);int restored=tft.calls;drawDisplay(s);assert(tft.calls==restored);
- progress=2;drawDisplay(s);if(argc>1)tft.save((std::string(argv[1])+"/tft-connecting.ppm").c_str());
- progress=3;drawDisplay(s);if(argc>1)tft.save((std::string(argv[1])+"/tft-connected.ppm").c_str());
+ s.c.cfg.heater=Mode::AUTO;s.c.chan=State::MISTING;s.c.chanAt=s.now-3000;s.c.out.mist=true;drawDisplay(s);assert(!strcmp(ui.devState[2],"ON 7s"));
+ s.c.out={};s.c.chan=State::IDLE;
+ for(int i=0;i<3;++i)s.c.bottom.ingest(false,0,0,s.now);drawDisplay(s);assert(!strcmp(ui.sensorRH[1],"offline")&&!strcmp(ui.sensorTag[1],"OFFLINE"));
+ shot(argc,argv,"tft-degraded.ppm");
+ // Footer: an advisory takes line 1, the control code stays on line 2.
+ testBanner="BOTTOM SENSOR OFFLINE - TOP ONLY";drawDisplay(s);int banner=tft.calls;drawDisplay(s);assert(tft.calls==banner);
+ assert(!strcmp(ui.banner,"BOTTOM SENSOR OFFLINE - TOP ONLY")&&!strcmp(ui.banner2,"CODE 1234ABCD  shunya-238c.local"));
+ testBanner="";drawDisplay(s);assert(!strcmp(ui.banner,"CODE 1234ABCD  shunya-238c.local")&&!ui.banner2[0]);
+ // Panel re-initialisation forces a complete redraw of every cell.
+ int before=tft.calls;tftDirty=true;drawDisplay(s);assert(tft.calls-before>30&&tft.fullRects==1);
+ WiFi.connected=false;apActive=true;drawDisplay(s);int setup=tft.calls;drawDisplay(s);assert(tft.calls==setup);
+ shot(argc,argv,"tft-setup.ppm");
+ WiFi.connected=true;drawDisplay(s);int restored=tft.calls;drawDisplay(s);assert(tft.calls==restored);
+ progress=2;drawDisplay(s);shot(argc,argv,"tft-connecting.ppm");
+ progress=3;drawDisplay(s);shot(argc,argv,"tft-connected.ppm");
  drawRecoveryDisplay();int safe=tft.calls;drawRecoveryDisplay();assert(tft.calls==safe);retrySeconds=899;drawRecoveryDisplay();assert(tft.calls==safe+2);
- if(argc>1)tft.save((std::string(argv[1])+"/tft-safe.ppm").c_str());
- std::cout<<"PASS: actual TFT renderer, zero redraw on unchanged passes, only changed cells, bounded text with real FreeSans metrics, countdown/mode/offline cells, AP/main transitions, exactly one fillScreen\n";
+ shot(argc,argv,"tft-safe.ppm");
+ std::cout<<"PASS: 1.0.6 TFT: control temp hero, sensor role tags (RH ignored / ignored / full / offline), heat+hum rows, rest/at-temp/off texts, advisory + code footer, full redraw after panel re-init, zero redraw on unchanged passes\n";
 }

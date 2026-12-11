@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 // Hardware and safety constants retained.
-#define FW_VERSION "1.0.5"
+#define FW_VERSION "1.0.6"
 #define FW_BANNER ""
 #define FW_DEVICE_FAMILY "shunya-chamber"
 // ntfy.sh push telemetry (outbound HTTPS only). The topic is public to anyone who knows
@@ -22,7 +22,23 @@ constexpr uint32_t SENSOR_RETRY_MS=30000, WDT_SECONDS=15;
 constexpr float HARD_TEMP_C=38, RECOVERY_TEMP_C=35, MIN_SENSOR_C=-10, MAX_SENSOR_C=60;
 constexpr uint32_t HOT_RECOVERY_MS=120000, BOOT_GUARD_MS=120000;
 constexpr uint32_t HUM_PAUSE_MS=60000, MANUAL_HUM_MS=600000;
-constexpr uint32_t MAX_HEAT_MS=600000, PURGE_SETTLE_MS=30000;
+constexpr uint32_t PURGE_SETTLE_MS=30000;
+// 1.0.6 heater: thermostat on a weighted control temperature (top-led, bottom
+// at a low weight), independent of the humidifier. Top ceiling, 38 C latch and
+// sensor checks still apply. A long continuous run gets a short rest.
+constexpr float HEAT_ON_BELOW=0.3f, HEAT_OFF_ABOVE=0.2f;  // deadband around target
+constexpr uint32_t MAX_HEAT_MS=1200000, HEAT_REST_MS=60000; // 20 min run, 60 s rest
+constexpr uint32_t MIN_HEAT_ON_MS=30000, MIN_HEAT_OFF_MS=30000; // relay anti-chatter
+// Lower sensor use (sh-ext NVS blob). FULL = 1.0.5 behaviour for RH, RH_IGNORED =
+// bottom temperature at a low weight only, IGNORED = top sensor only.
+constexpr uint8_t BOTTOM_FULL=0, BOTTOM_RH_IGNORED=1, BOTTOM_IGNORED=2;
+constexpr uint8_t DEFAULT_BOTTOM_USE=BOTTOM_RH_IGNORED, DEFAULT_BOTTOM_WEIGHT_PCT=25, MAX_BOTTOM_WEIGHT_PCT=50;
+constexpr uint32_t EXT_SCHEMA=1;
+// TFT self-heal: read back the panel power mode; re-initialise on mismatch.
+constexpr uint32_t TFT_CHECK_MS=2000, TFT_BLIND_REINIT_MS=300000;
+// Rollback guard: a new OTA image is confirmed only after it has run this long
+// AND completed one HTTPS exchange; otherwise it rolls back to the old image.
+constexpr uint32_t OTA_CONFIRM_MS=60000, OTA_CONFIRM_DEADLINE_MS=15UL*60UL*1000UL;
 constexpr float PURGE_DROP=5, PURGE_END_RH=85;
 constexpr uint32_t ADVISORY_CLEAR_MS=300000, DISAGREE_MS=300000;
 constexpr uint32_t HTTP_TIMEOUT_MS=8000, DOWNLOAD_STALL_MS=15000, DOWNLOAD_TOTAL_MS=300000;

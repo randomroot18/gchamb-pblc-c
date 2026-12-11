@@ -53,157 +53,221 @@ struct Sensor {
   bool usable(uint32_t now) const{return healthy&&elapsed(now,lastAttempt)<=SENSOR_STALE_MS;}
 };
 struct Outputs {bool heat=false,hum=false,mist=false,exhaust=false;};
+// 1.0.6 extension settings, stored in their own NVS namespace (sh-ext) so the
+// 1.0.5 climate/system blobs keep their exact layout.
+struct ExtConfig {uint8_t bottom_use=DEFAULT_BOTTOM_USE,bottom_weight_pct=DEFAULT_BOTTOM_WEIGHT_PCT,reserved[2]={0,0};};
+static_assert(sizeof(ExtConfig)==4,"Unexpected ext layout");
+inline bool validExt(const ExtConfig& e){return e.bottom_use<=BOTTOM_IGNORED&&e.bottom_weight_pct<=MAX_BOTTOM_WEIGHT_PCT;}
+inline const char* bottomUseName(uint8_t u){return u==BOTTOM_FULL?"use":u==BOTTOM_IGNORED?"ignored":"rh_ignored";}
+// Reasons are static strings (snapshots copy the pointer). Each has a variant
+// per lower-sensor mode so the ntfy line says when the bottom is disregarded.
+#define SHUNYA_REASONS(X) \
+ X(BOOT,"Boot cooldown; validating sensors") X(HOT,"HIGH TEMPERATURE - heater locked out") \
+ X(OTA,"Update approved; outputs OFF") X(SHUTDOWN,"Restart requested; outputs OFF") \
+ X(NOSENSOR,"No usable sensor - outputs OFF; retrying") \
+ X(HEAT_ON,"Heater ON - holding target") X(HEAT_REST,"Heater resting after 20 min run") \
+ X(AT_TARGET,"At target - heater idle") X(HEAT_OFF_MODE,"Heater OFF (mode)") X(TOP_LIMIT,"Top at ceiling - heater paused") \
+ X(TOP_DOWN,"Top sensor unusable - heater disabled") X(HEAT_WAIT,"Heater waiting for exhaust/mist to finish") \
+ X(HUM,"Humidifier ON") X(HEAT_HUM,"Heater ON + humidifier ON") X(MIST,"Mist ON") X(MIST_SETTLE,"Mist settling - heater paused") \
+ X(PURGE,"High humidity purge") X(FAE,"Fresh air exchange") X(MIST_YIELD,"Mist overdue - heater paused for mist")
+enum class Why:uint8_t {
+#define SHUNYA_W(id,text) id,
+ SHUNYA_REASONS(SHUNYA_W)
+#undef SHUNYA_W
+ COUNT};
+inline const char* whyText(Why w,uint8_t bottomUse){
+#define SHUNYA_W(id,text) {text, text " [bottom RH ignored]", text " [bottom sensor ignored]"},
+ static const char* table[][3]={SHUNYA_REASONS(SHUNYA_W)};
+#undef SHUNYA_W
+ return table[(unsigned)w][bottomUse<=BOTTOM_IGNORED?bottomUse:BOTTOM_RH_IGNORED];
+}
 struct Controller {
-  Config cfg; Sensor top,bottom; State state=State::BOOT_SAFE; Outputs out;
-  bool heatPending=false,mistPending=false,faePending=false,manualMist=false,manualHum=false,manualExhaust=false;
+  Config cfg; ExtConfig ext; Sensor top,bottom; Outputs out;
+  State state=State::BOOT_SAFE;   // reported (display / telemetry) state, derived each tick
+  State chan=State::IDLE;         // water / air channel: IDLE, HUMIDIFYING, MISTING, POST_MIST_SETTLE, HIGH_RH_PURGE, FAE
+  uint32_t chanAt=0;
+  // Heat channel (independent of humidifier).
+  bool heatPending=false,heatOn=false,heatStopped=false,heatResting=false;
+  uint32_t heatOnAt=0,heatOffAt=0,heatRestAt=0;
+  // Water / air channel.
+  bool mistPending=false,faePending=false,manualMist=false,manualHum=false,manualExhaust=false;
   bool hot=false,ota=false,shutdown=false,purgeIneffective=false,disagreement=false;
-  bool heatStopped=false,mistStopped=false,humPaused=false,purgeDone=false,preheatReady=false,preheatWaiting=false;
+  bool mistStopped=false,humPaused=false,purgeDone=false,mistSkipped=false;
   bool recoveryTiming=false,clearTiming=false,spreadTiming=false;
-  bool mistWaitTracking=false,humWaitTracking=false,humDemand=false,humPriorityRun=false;
-  uint32_t mistPendingAt=0,humDemandAt=0;
+  bool mistWaitTracking=false,humDemand=false;
+  uint32_t mistPendingAt=0;
   uint8_t ineffectiveCount=0;
-  uint32_t bootAt=0,stateAt=0,heatOffAt=0,mistOffAt=0,humPauseAt=0,purgeOffAt=0,preheatOffAt=0;
+  uint32_t bootAt=0,stateAt=0,mistOffAt=0,humPauseAt=0,purgeOffAt=0;
   uint32_t mistDueAt=0,faeDueAt=0,manualHumAt=0,recoveryAt=0,clearAt=0,spreadAt=0;
   uint32_t waterGuardMs=BOOT_GUARD_MS,mistGuardMs=120000;
   float purgeStart=NAN;
+  Why why=Why::BOOT;
   const char* reason="Waiting for sensors and boot cooldown";
-  explicit Controller(uint32_t now=0):bootAt(now),stateAt(now),mistDueAt(now),faeDueAt(now){}
-  bool both(uint32_t n)const{return top.usable(n)&&bottom.usable(n);}
-  bool heatReady(uint32_t n)const{return both(n)&&top.fresh&&bottom.fresh;}
-  bool any(uint32_t n)const{return top.usable(n)||bottom.usable(n);}
-  float low(uint32_t n)const {if(both(n))return std::min(top.rh,bottom.rh);return top.usable(n)?top.rh:bottom.usable(n)?bottom.rh:NAN;}
-  float high(uint32_t n)const {if(both(n))return std::max(top.rh,bottom.rh);return top.usable(n)?top.rh:bottom.usable(n)?bottom.rh:NAN;}
+  explicit Controller(uint32_t now=0):chanAt(now),bootAt(now),stateAt(now),mistDueAt(now),faeDueAt(now){}
+  // ---- sensor roles ----
+  bool both(uint32_t n)const{return top.usable(n)&&bottom.usable(n);}          // raw, display only
+  bool bottomRH(uint32_t n)const{return ext.bottom_use==BOTTOM_FULL&&bottom.usable(n);}
+  bool bottomT(uint32_t n)const{return ext.bottom_use!=BOTTOM_IGNORED&&bottom.usable(n);}
+  bool heatReady(uint32_t n)const{return top.usable(n)&&top.fresh;}           // top is the ceiling sensor
+  bool any(uint32_t n)const{return top.usable(n)||bottomT(n);}
+  float low(uint32_t n)const {bool t=top.usable(n),b=bottomRH(n);if(t&&b)return std::min(top.rh,bottom.rh);return t?top.rh:b?bottom.rh:NAN;}
+  float high(uint32_t n)const {bool t=top.usable(n),b=bottomRH(n);if(t&&b)return std::max(top.rh,bottom.rh);return t?top.rh:b?bottom.rh:NAN;}
   float humidityDemandRH(uint32_t n)const{return cfg.humidity_reducer==HumidityReducer::WETTEST?high(n):low(n);}
+  float bottomWeight(uint32_t n)const{return bottomT(n)?ext.bottom_weight_pct/100.f:0.f;}
+  // The temperature the heater regulates: top-led, bottom at a low weight.
+  float controlT(uint32_t n)const{if(!top.usable(n))return NAN;float w=bottomWeight(n);return top.t*(1-w)+(w>0?bottom.t*w:0);}
+  float average(uint32_t n)const{return both(n)?(top.t+bottom.t)/2:NAN;}      // raw mean, as 1.0.5 telemetry
+  // ---- timers ----
   bool mistStarved(uint32_t n)const{return mistPending&&mistWaitTracking&&elapsed(n,mistPendingAt)>=MIST_STARVATION_MS;}
-  bool humStarved(uint32_t n)const{return humDemand&&humWaitTracking&&elapsed(n,humDemandAt)>=HUM_STARVATION_MS;}
-  float average(uint32_t n)const{return both(n)?(top.t+bottom.t)/2:NAN;}
   bool bootGuard(uint32_t n)const{return elapsed(n,bootAt)<BOOT_GUARD_MS;}
-  bool waterLocked(uint32_t n)const{return bootGuard(n)||(heatStopped&&elapsed(n,heatOffAt)<waterGuardMs);}
-  bool heatLocked(uint32_t n)const{return bootGuard(n)||(heatStopped&&elapsed(n,heatOffAt)<waterGuardMs)||(mistStopped&&elapsed(n,mistOffAt)<mistGuardMs);}
-  bool safeToReboot(uint32_t n)const{return !waterLocked(n)&&!out.heat&&!out.mist&&!out.hum&&!out.exhaust;}
-  void change(State s,uint32_t n,const char* why){
-    if(s==state)return;
-    if(state==State::HEATING){heatStopped=true;heatOffAt=n;waterGuardMs=cfg.post_heat_sec*1000;preheatReady=false;}
-    if(state==State::MISTING){mistStopped=true;mistOffAt=n;mistGuardMs=cfg.post_mist_sec*1000;mistDueAt=n;manualMist=false;mistPending=false;mistWaitTracking=false;}
-    if(state==State::FAE){faePending=false;manualExhaust=false;faeDueAt=n;}
-    if(state==State::HUMIDIFYING){humPaused=true;humPauseAt=n;humPriorityRun=false;}
-    state=s;stateAt=n;reason=why;
+  bool heatCooling(uint32_t n)const{return heatStopped&&elapsed(n,heatOffAt)<waterGuardMs;}
+  // Water lock now applies to MIST only (droplets near a hot element). The humidifier no longer waits for the heater.
+  bool waterLocked(uint32_t n)const{return bootGuard(n)||heatOn||heatCooling(n);}
+  bool mistSettling(uint32_t n)const{return mistStopped&&elapsed(n,mistOffAt)<mistGuardMs;}
+  bool heatLocked(uint32_t n)const{return bootGuard(n)||mistSettling(n);}
+  bool exhaustBusy()const{return chan==State::FAE||chan==State::HIGH_RH_PURGE;}
+  bool mistCanRun(uint32_t n)const{return cfg.mist==Mode::AUTO&&high(n)<cfg.high_rh;}
+  bool mistPriority(uint32_t n)const{return mistStarved(n)&&mistCanRun(n);}
+  bool safeToReboot(uint32_t n)const{return !bootGuard(n)&&!heatCooling(n)&&!out.heat&&!out.mist&&!out.hum&&!out.exhaust;}
+  void change(State s,uint32_t n){
+    if(s==chan)return;
+    if(chan==State::MISTING){mistStopped=true;mistOffAt=n;mistGuardMs=cfg.post_mist_sec*1000;mistDueAt=n;manualMist=false;mistPending=false;mistWaitTracking=false;}
+    if(chan==State::FAE){faePending=false;manualExhaust=false;faeDueAt=n;}
+    if(chan==State::HUMIDIFYING){humPaused=true;humPauseAt=n;}
+    chan=s;chanAt=n;
+  }
+  void setHeat(bool on,uint32_t n){
+    if(on==heatOn)return;heatOn=on;
+    if(on){heatOnAt=n;heatStopped=false;}
+    else{heatOffAt=n;heatStopped=true;waterGuardMs=cfg.post_heat_sec*1000;}
   }
   void applyConfig(const Config& c,uint32_t n){
     if(c.mist_period_min!=cfg.mist_period_min){mistDueAt=n;if(!manualMist){mistPending=false;mistWaitTracking=false;}}
     if(c.fae_period_min!=cfg.fae_period_min){faeDueAt=n;faePending=false;}
     if(c.mist==Mode::OFF){mistPending=false;manualMist=false;mistWaitTracking=false;}
-    if(c.humidifier==Mode::OFF){manualHum=false;humDemand=false;humWaitTracking=false;humPriorityRun=false;}
+    if(c.humidifier==Mode::OFF){manualHum=false;humDemand=false;}
     if(c.exhaust==Mode::OFF){manualExhaust=false;faePending=false;}
-    if(c.heater==Mode::OFF){heatPending=false;preheatReady=false;}
+    if(c.heater==Mode::OFF)heatPending=false;
     cfg=c;
   }
-  void requestMist(){if(!mistPending&&state!=State::MISTING){mistPending=true;manualMist=true;}}
+  void applyExt(const ExtConfig& e){if(validExt(e))ext=e;}
+  void requestMist(){if(!mistPending&&chan!=State::MISTING){mistPending=true;manualMist=true;}}
   void requestHum(uint32_t n){if(!manualHum){manualHum=true;manualHumAt=n;}}
   void requestExhaust(){manualExhaust=true;}
   void finishPurge(uint32_t n){
     float drop=purgeStart-high(n);
     if(!std::isfinite(drop)||drop<PURGE_DROP){if(ineffectiveCount<255)++ineffectiveCount;}else ineffectiveCount=0;
     if(ineffectiveCount>=2)purgeIneffective=true;
-    purgeDone=true;purgeOffAt=n;
-    if(state==State::PREHEAT_PURGE){preheatReady=true;preheatWaiting=true;preheatOffAt=n;change(State::PREHEAT_SETTLE,n,"Preheat purge complete; settling");}
-    else change(State::IDLE,n,"Humidity purge complete; cooldown");
+    purgeDone=true;purgeOffAt=n;change(State::IDLE,n);
   }
+  void show(State s,uint32_t n){if(s!=state){state=s;stateAt=n;}}
+  void allOff(State s,Why w,uint32_t n){setHeat(false,n);heatPending=false;heatResting=false;change(State::IDLE,n);show(s,n);why=w;out={};reason=whyText(why,ext.bottom_use);}
   void tick(uint32_t n){
-    // A fresh plausible over-temperature sample trips even during 3-read qualification.
+    // A fresh plausible over-temperature sample trips even during 3-read qualification. Both sensors count here, always.
     if((top.fresh&&elapsed(n,top.lastGood)<=SENSOR_STALE_MS&&top.t>=HARD_TEMP_C)||(bottom.fresh&&elapsed(n,bottom.lastGood)<=SENSOR_STALE_MS&&bottom.t>=HARD_TEMP_C))hot=true;
     if(hot){
-      if(heatReady(n)&&top.t<=RECOVERY_TEMP_C&&bottom.t<=RECOVERY_TEMP_C){if(!recoveryTiming){recoveryTiming=true;recoveryAt=n;}if(elapsed(n,recoveryAt)>=HOT_RECOVERY_MS){hot=false;recoveryTiming=false;}}
+      bool coolTop=top.usable(n)&&top.t<=RECOVERY_TEMP_C,coolBottom=!bottom.usable(n)||bottom.t<=RECOVERY_TEMP_C;
+      if(heatReady(n)&&coolTop&&coolBottom){if(!recoveryTiming){recoveryTiming=true;recoveryAt=n;}if(elapsed(n,recoveryAt)>=HOT_RECOVERY_MS){hot=false;recoveryTiming=false;}}
       else recoveryTiming=false;
     }
     float rh=high(n);
-    if(both(n)&&(std::fabs(top.t-bottom.t)>=4||std::fabs(top.rh-bottom.rh)>=15)){
-      if(!spreadTiming){spreadTiming=true;spreadAt=n;}if(elapsed(n,spreadAt)>=DISAGREE_MS)disagreement=true;
-    }else{spreadTiming=false;disagreement=false;}
-    if(any(n)&&rh<PURGE_END_RH){if(!clearTiming){clearTiming=true;clearAt=n;}if(elapsed(n,clearAt)>=ADVISORY_CLEAR_MS){purgeIneffective=false;ineffectiveCount=0;}}else clearTiming=false;
-    if(state!=State::MISTING&&state!=State::POST_MIST_SETTLE&&cfg.mist==Mode::AUTO&&cfg.mist_period_min&&elapsed(n,mistDueAt)>=cfg.mist_period_min*60000)mistPending=true;
-    if(state!=State::FAE&&cfg.exhaust==Mode::AUTO&&cfg.fae_period_min&&elapsed(n,faeDueAt)>=cfg.fae_period_min*60000)faePending=true;
+    // Disagreement only on quantities that are actually used for control.
+    bool spread=both(n)&&((bottomT(n)&&std::fabs(top.t-bottom.t)>=6)||(bottomRH(n)&&std::fabs(top.rh-bottom.rh)>=15));
+    if(spread){if(!spreadTiming){spreadTiming=true;spreadAt=n;}if(elapsed(n,spreadAt)>=DISAGREE_MS)disagreement=true;}
+    else{spreadTiming=false;disagreement=false;}
+    if(std::isfinite(rh)&&rh<PURGE_END_RH){if(!clearTiming){clearTiming=true;clearAt=n;}if(elapsed(n,clearAt)>=ADVISORY_CLEAR_MS){purgeIneffective=false;ineffectiveCount=0;}}else clearTiming=false;
+    if(chan!=State::MISTING&&chan!=State::POST_MIST_SETTLE&&cfg.mist==Mode::AUTO&&cfg.mist_period_min&&elapsed(n,mistDueAt)>=cfg.mist_period_min*60000)mistPending=true;
+    if(chan!=State::FAE&&cfg.exhaust==Mode::AUTO&&cfg.fae_period_min&&elapsed(n,faeDueAt)>=cfg.fae_period_min*60000)faePending=true;
+    // 1.0.5 deadlock fix: a mist that cannot run because RH is already at or above
+    // high_rh is skipped (schedule restarts) instead of holding a claim on the heater.
+    if(mistPending&&cfg.mist==Mode::AUTO&&std::isfinite(rh)&&rh>=cfg.high_rh&&chan!=State::MISTING){mistPending=false;manualMist=false;mistWaitTracking=false;mistDueAt=n;mistSkipped=true;}
     if(mistPending){if(!mistWaitTracking){mistWaitTracking=true;mistPendingAt=n;}}else mistWaitTracking=false;
-    if(cfg.humidifier==Mode::OFF){humDemand=false;humWaitTracking=false;}
-    else if(any(n)){
+    if(cfg.humidifier==Mode::OFF)humDemand=false;
+    else{
       float demandRH=humidityDemandRH(n);
-      if(demandRH>=cfg.humidity_target){humDemand=false;humWaitTracking=false;}
+      if(!std::isfinite(demandRH)||demandRH>=cfg.humidity_target)humDemand=false;
       else if(demandRH<=cfg.humidity_target-cfg.humidity_band)humDemand=true;
     }
-    // Keep the waiting age through temporary unsafe conditions. A full bounded
-    // humidifier run (or satisfied demand) releases its claim so heat also progresses.
-    if(humDemand&&!humWaitTracking){humWaitTracking=true;humDemandAt=n;}
-    bool waterPriority=mistStarved(n)||humStarved(n);
     if(manualHum&&elapsed(n,manualHumAt)>=MANUAL_HUM_MS){manualHum=false;humPaused=true;humPauseAt=n;}
     if(humPaused&&elapsed(n,humPauseAt)>=HUM_PAUSE_MS)humPaused=false;
-    if(preheatWaiting&&elapsed(n,preheatOffAt)>=PURGE_SETTLE_MS)preheatWaiting=false;
-    if(!heatReady(n)||cfg.heater==Mode::OFF)heatPending=false;
-    else if(average(n)>=cfg.temperature_target||top.t>=cfg.temperature_target+cfg.top_margin)heatPending=false;
-    else if(bottom.t<=cfg.temperature_target-cfg.temperature_band)heatPending=true;
-    if(!heatPending&&state!=State::PREHEAT_PURGE&&state!=State::PREHEAT_SETTLE)preheatReady=false;
-    // Priority: latched thermal fault -> explicit OTA/shutdown -> invalid sensors
-    // -> boot guard -> finish active bounded state -> heat sequence -> water cooldown
-    // -> saturation purge -> mist -> mist settle -> FAE -> humidity. A completed
-    // preheat purge grants ONE heat cycle even if outdoor RH made purge ineffective.
-    if(hot){change(State::FAULT,n,"HIGH TEMPERATURE - heater locked out");commit(n);return;}
-    if(ota||shutdown){change(State::OTA_SAFE,n,ota?"Update approved; outputs OFF":"Restart requested; outputs OFF");commit(n);return;}
-    // One usable sensor supports non-heater control; no usable sensors is a fault.
-    if(!any(n)){change(State::FAULT,n,"Both sensors unusable - outputs OFF; retrying");commit(n);return;}
-    if(bootGuard(n)){change(State::BOOT_SAFE,n,"Boot cooldown; validating sensors");commit(n);return;}
-    switch(state){
-      case State::HEATING:
-        if(!heatReady(n)||cfg.heater==Mode::OFF||average(n)>=cfg.temperature_target||top.t>=cfg.temperature_target+cfg.top_margin||elapsed(n,stateAt)>=MAX_HEAT_MS){
-          heatPending=false;change(State::POST_HEAT_COOLDOWN,n,"Heater OFF - sensor, target, top ceiling, mode or run limit");
-        }commit(n);return;
+    if(heatResting&&elapsed(n,heatRestAt)>=HEAT_REST_MS)heatResting=false;
+    // ---- safety gates: everything OFF ----
+    if(hot){allOff(State::FAULT,Why::HOT,n);return;}
+    if(ota||shutdown){allOff(State::OTA_SAFE,ota?Why::OTA:Why::SHUTDOWN,n);return;}
+    if(!any(n)){allOff(State::FAULT,Why::NOSENSOR,n);return;}
+    if(bootGuard(n)){allOff(State::BOOT_SAFE,Why::BOOT,n);return;}
+    // ---- heat demand: thermostat with deadband on the control temperature ----
+    float ct=controlT(n);
+    bool ceiling=top.usable(n)&&top.t>=cfg.temperature_target+cfg.top_margin;
+    if(cfg.heater==Mode::OFF||!heatReady(n)||!std::isfinite(ct)||ceiling)heatPending=false;
+    else if(ct<=cfg.temperature_target-HEAT_ON_BELOW)heatPending=true;
+    else if(ct>=cfg.temperature_target+HEAT_OFF_ABOVE)heatPending=false;
+    // ---- water / air channel (one of humidifier, mist, exhaust at a time) ----
+    switch(chan){
       case State::MISTING:
-        if(cfg.mist==Mode::OFF||rh>=cfg.high_rh||elapsed(n,stateAt)>=cfg.mist_duration_sec*1000)change(State::POST_MIST_SETTLE,n,"Mist complete / stopped safely");
-        commit(n);return;
-      case State::PREHEAT_PURGE:case State::HIGH_RH_PURGE:
-        if(cfg.exhaust==Mode::OFF||rh<=PURGE_END_RH||purgeStart-rh>=PURGE_DROP||elapsed(n,stateAt)>=cfg.purge_max_sec*1000)finishPurge(n);
-        commit(n);return;
-      case State::PREHEAT_SETTLE:
-        if(preheatWaiting){commit(n);return;}break;
+        if(cfg.mist==Mode::OFF||!(rh<cfg.high_rh)||elapsed(n,chanAt)>=cfg.mist_duration_sec*1000)change(State::POST_MIST_SETTLE,n);
+        break;
+      case State::POST_MIST_SETTLE:
+        if(!mistSettling(n))change(State::IDLE,n);
+        break;
+      case State::HIGH_RH_PURGE:
+        if(cfg.exhaust==Mode::OFF||!(rh>PURGE_END_RH)||purgeStart-rh>=PURGE_DROP||elapsed(n,chanAt)>=cfg.purge_max_sec*1000)finishPurge(n);
+        break;
       case State::FAE:
-        if(cfg.exhaust==Mode::OFF||heatPending||elapsed(n,stateAt)>=cfg.fae_duration_sec*1000){manualExhaust=false;faeDueAt=n;change(State::IDLE,n,"Ventilation complete / heat pending");}
-        else {commit(n);return;}break;
+        if(cfg.exhaust==Mode::OFF||elapsed(n,chanAt)>=cfg.fae_duration_sec*1000){manualExhaust=false;faeDueAt=n;change(State::IDLE,n);}
+        break;
       case State::HUMIDIFYING:
-        if(cfg.humidifier==Mode::OFF||(!manualHum&&humidityDemandRH(n)>=cfg.humidity_target)||elapsed(n,stateAt)>=cfg.hum_max_sec*1000||((heatPending||mistPending||faePending||manualExhaust)&&!humPriorityRun)||rh>=cfg.high_rh){
-          if(humidityDemandRH(n)>=cfg.humidity_target||elapsed(n,stateAt)>=cfg.hum_max_sec*1000)humWaitTracking=false;
-          if(elapsed(n,stateAt)>=cfg.hum_max_sec*1000)manualHum=false;
-          change(State::IDLE,n,"Humidifier OFF; pause / interlock");
-        }else{commit(n);return;}break;
+        if(cfg.humidifier==Mode::OFF||(!manualHum&&!humDemand)||elapsed(n,chanAt)>=cfg.hum_max_sec*1000||mistPending||faePending||manualExhaust||!(rh<cfg.high_rh)){
+          if(elapsed(n,chanAt)>=cfg.hum_max_sec*1000)manualHum=false;
+          change(State::IDLE,n);
+        }
+        break;
       default:break;
     }
-    if(heatPending&&!waterPriority&&!heatLocked(n)){
-      if(preheatWaiting){change(State::PREHEAT_SETTLE,n,"Settling after purge");commit(n);return;}
-      if(rh>=cfg.preheat_rh&&!preheatReady&&cfg.exhaust==Mode::AUTO){
-        // Respect the purge rest interval even when a heat request arrives.
-        if(purgeDone&&elapsed(n,purgeOffAt)<cfg.purge_cooldown_sec*1000){change(State::IDLE,n,"Heat pending - purge cooldown");commit(n);return;}
-        purgeStart=rh;change(State::PREHEAT_PURGE,n,"Preheat purge started");
-      }else change(State::HEATING,n,"Heater ON - bottom requests heat");
-      commit(n);return;
+    // ---- heater relay ----
+    bool yieldToMist=mistPriority(n)&&chan==State::IDLE;     // bounded: one mist cycle
+    bool blocked=heatLocked(n)||exhaustBusy()||chan==State::MISTING||yieldToMist;
+    if(heatOn){
+      bool minOn=elapsed(n,heatOnAt)<MIN_HEAT_ON_MS;
+      bool capped=elapsed(n,heatOnAt)>=MAX_HEAT_MS;
+      bool hardStop=cfg.heater==Mode::OFF||!heatReady(n)||ceiling||blocked||capped;
+      if(hardStop||(!heatPending&&!minOn)){setHeat(false,n);if(capped&&heatPending){heatResting=true;heatRestAt=n;}}
+    }else if(heatPending&&!blocked&&!heatResting&&(!heatStopped||elapsed(n,heatOffAt)>=MIN_HEAT_OFF_MS))setHeat(true,n);
+    // ---- start a water / air activity when the channel is idle ----
+    if(chan==State::IDLE){
+      if(cfg.exhaust==Mode::AUTO&&!heatOn&&std::isfinite(rh)&&rh>=cfg.high_rh&&(!purgeDone||elapsed(n,purgeOffAt)>=cfg.purge_cooldown_sec*1000)){purgeStart=rh;change(State::HIGH_RH_PURGE,n);}
+      else if(mistPending&&mistCanRun(n)&&!waterLocked(n)&&(!heatPending||mistStarved(n)))change(State::MISTING,n),mistPending=false,mistSkipped=false;
+      else if((faePending||manualExhaust)&&cfg.exhaust==Mode::AUTO&&!heatOn)change(State::FAE,n),faePending=false;
+      else if(cfg.humidifier==Mode::AUTO&&!humPaused&&rh<cfg.high_rh&&!mistPending&&(manualHum||humDemand))change(State::HUMIDIFYING,n);
     }
-    if(waterLocked(n)){change(State::POST_HEAT_COOLDOWN,n,"Residual heater heat - water locked out");commit(n);return;}
-    if(rh>=cfg.high_rh&&cfg.exhaust==Mode::AUTO&&(!purgeDone||elapsed(n,purgeOffAt)>=cfg.purge_cooldown_sec*1000)){
-      purgeStart=rh;change(State::HIGH_RH_PURGE,n,"High humidity purge started");commit(n);return;
-    }
-    if(mistPending&&cfg.mist==Mode::AUTO&&rh<cfg.high_rh&&(!heatPending||mistStarved(n))){mistPending=false;change(State::MISTING,n,"Mist started");commit(n);return;}
-    if(mistStopped&&elapsed(n,mistOffAt)<mistGuardMs){change(State::POST_MIST_SETTLE,n,"Droplet settling - heater locked out");commit(n);return;}
-    if((faePending||manualExhaust)&&cfg.exhaust==Mode::AUTO&&!heatPending){faePending=false;change(State::FAE,n,"Ventilation started");commit(n);return;}
-    if(cfg.humidifier==Mode::AUTO&&!humPaused&&rh<cfg.high_rh&&(!heatPending||humStarved(n))&&(manualHum||humidityDemandRH(n)<=cfg.humidity_target-cfg.humidity_band||humStarved(n))){bool priority=humStarved(n);change(State::HUMIDIFYING,n,"Humidifier ON");humPriorityRun=priority;}
-    else change(State::IDLE,n,"Waiting for demand / pending interlock");
-    commit(n);
-  }
-  void commit(uint32_t n){
+    // ---- outputs ----
     out={};
-    if(hot||ota||shutdown||!any(n)||bootGuard(n))return;
-    switch(state){
-      case State::HEATING:out.heat=cfg.heater==Mode::AUTO&&heatReady(n)&&!heatLocked(n);break;
-      case State::HUMIDIFYING:out.hum=cfg.humidifier==Mode::AUTO&&!waterLocked(n)&&high(n)<cfg.high_rh;break;
-      case State::MISTING:out.mist=cfg.mist==Mode::AUTO&&!waterLocked(n)&&high(n)<cfg.high_rh;break;
-      case State::FAE:case State::PREHEAT_PURGE:case State::HIGH_RH_PURGE:out.exhaust=cfg.exhaust==Mode::AUTO;break;
+    out.heat=heatOn;
+    switch(chan){
+      case State::HUMIDIFYING:out.hum=cfg.humidifier==Mode::AUTO&&high(n)<cfg.high_rh;break;
+      case State::MISTING:out.mist=cfg.mist==Mode::AUTO&&!heatOn&&!waterLocked(n)&&high(n)<cfg.high_rh;break;
+      case State::FAE:case State::HIGH_RH_PURGE:out.exhaust=cfg.exhaust==Mode::AUTO&&!heatOn;break;
       default:break;
     }
+    // ---- reported state and reason (refreshed every tick; never stale) ----
+    State shown=chan;
+    if(chan==State::IDLE&&heatOn)shown=State::HEATING;
+    else if(chan==State::IDLE&&heatResting&&heatPending)shown=State::POST_HEAT_COOLDOWN;
+    show(shown,n);
+    if(chan==State::HUMIDIFYING)why=heatOn?Why::HEAT_HUM:Why::HUM;
+    else if(chan==State::MISTING)why=Why::MIST;
+    else if(chan==State::POST_MIST_SETTLE)why=Why::MIST_SETTLE;
+    else if(chan==State::HIGH_RH_PURGE)why=Why::PURGE;
+    else if(chan==State::FAE)why=Why::FAE;
+    else if(heatOn)why=Why::HEAT_ON;
+    else if(cfg.heater==Mode::OFF)why=Why::HEAT_OFF_MODE;
+    else if(!heatReady(n))why=Why::TOP_DOWN;
+    else if(ceiling)why=Why::TOP_LIMIT;
+    else if(heatResting&&heatPending)why=Why::HEAT_REST;
+    else if(yieldToMist)why=Why::MIST_YIELD;
+    else if(heatPending)why=Why::HEAT_WAIT;
+    else why=Why::AT_TARGET;
+    reason=whyText(why,ext.bottom_use);
   }
 };
 }

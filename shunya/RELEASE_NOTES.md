@@ -1,25 +1,50 @@
-# Shunya 1.0.5
+# Shunya 1.0.6
 
-Status: unpublished bench candidate. Firmware changes are implemented; hardware acceptance and field approval are pending.
+Patch release on top of 1.0.5 for the 4-relay chamber (family `shunya-chamber`). It is delivered over the existing 1.0.5 GitHub OTA path. Partition table, bootloader, TLS roots, the 1.0.5 climate/system NVS blobs and the ntfy line format are unchanged.
 
-- Neutral product naming throughout the package, sketch, UI, display and Serial output; the pilot banner is removed.
-- Validated settings blobs retain their exact layouts, keys, namespaces and schema versions. Invalid individual fields fall back to compiled defaults; valid fields survive. Custom names and URLs remain, while exact former defaults adopt the new product name and stable update channel.
-- Relay outputs are OFF before startup work. The boot display precedes settings, sensor initialization and Wi-Fi. Climate control remains independent of networking.
-- Early-reset recovery enters SAFE MODE after three failed attempts. It stays latched across warm resets, supports a cold-power retry and retries automatically every 15 minutes. The last ten reset reasons are persisted.
-- QR onboarding uses the control code as the setup AP password, a cached scan and ordinary HTML forms. Saving returns immediately after persistence; network switching happens later. Failed onboarding returns to setup with a reason. Stored credentials retry every five minutes without automatically opening setup.
-- Factory reset clears user configuration after safe cooldown, preserving safety records, history, diagnostics and OTA partition selection.
-- Existing synchronous WebServer retained. Scans, connections and restarts are deferred; history transfers use bounded nonblocking writes. Framework parsing can still wait for incomplete clients.
-- The stable update channel receives future releases. A fixed compatibility manifest offers 1.0.5 to installed devices; both manifests reference one identical application image.
-- Push subscribers must switch to the renamed topic. Its private suffix is unchanged and its full value is not published here.
+## Why
 
-## Reset diagnosis and hardware
+Report 14 (nainital-001, 25 Nov to 11 Dec) shows the lower sensor stuck at 98 to 99% RH since 26 Nov. Its readings no longer follow the physics: correlation with the RH expected from the top air at the bottom temperature fell from 0.43 (Oct) to 0.02. After the chamber sat off for 6 days it read a normal 80% (9 and 11 Dec), so the sensor works but its membrane stays wet. In 1.0.5 that one reading drove the high-RH purges, the preheat purge, the humidifier cutoff and the mist gate, and the water-starvation rules blocked the heater most nights.
 
-**First-boot reset cause: unconfirmed.** No board was available for a clean-flash power-on trace. A panic alone does not establish a null-pointer fault; decode its backtrace against the matching ELF. Record any brownout indication separately.
+## Changes
 
-**RTC retention during brownout: unverified on hardware.** The recovery record has no startup initializer and includes integrity checks. If a reported brownout leaves invalid RTC data, firmware uses the durable recovery checkpoint. Actual retention depends on the supply event; test controlled dips separately from complete power removal and record observed reset reasons and RTC validity. No guaranteed retention claim is made.
+**Lower sensor can be disregarded** (new setting, own NVS namespace `sh-ext`):
+- `rh_ignored` (default after the update): bottom humidity is not used for anything. Bottom temperature counts in the heater's control temperature at a low weight (25% by default, adjustable 0 to 50%).
+- `ignored`: the bottom sensor is not used at all; control runs on the top sensor.
+- `use`: 1.0.5 humidity roles (bottom RH counts), temperature still weighted.
+- Set from the web page (Advanced → Lower sensor) or `POST /api/config {"bottom_sensor":"ignored","bottom_weight":25}`. No control code needed, same as other climate settings.
+- The 38 °C hard latch still watches both sensors, ignored or not.
 
-**Hardware recommendation:** add **470–1000 µF bulk capacitance plus 100 nF at VIN**, with appropriate voltage rating and polarity. This is a power-integrity recommendation, not proof of the reset cause or a substitute for measurement.
+**Heater holds the target evenly:**
+- Thermostat on the control temperature = top × (100 − w)% + bottom × w%. Turns on at target − 0.3 °C, off at target + 0.2 °C, at least 30 s on and 30 s off.
+- Top ceiling (target + top margin) and the 38 °C latch unchanged. The top sensor is required for heat; losing the bottom no longer stops heating.
+- No preheat purge. Run limit raised from 10 min to 20 min, followed by a 60 s rest.
+- `temperature_band` and `preheat_rh` stay in the stored settings but are not used.
 
-## Release gates
+**Humidifier is independent of the heater:** no water-priority lockout, no post-heat humidifier lockout, and the relay driver no longer refuses humidifier + heater together.
 
-Real-device OTA from 1.0.4 with populated settings, QR onboarding on phones/laptop, sensor-disconnect safety, forced crashes, brownout retention, runtime heap and subsequent stable-channel OTA remain pending. See `BENCH_TESTS.md` and `TEST_RESULTS.md`. No field manifest has been changed.
+**Mist deadlock fixed:** a mist that falls due while RH is already at or above the high limit is skipped (logged) instead of blocking heat. Mist still waits for the heater to be off for `post_heat_sec`, and the heater still pauses during the mist and settle period. An overdue mist can pause the heater for one bounded cycle.
+
+**Exhaust** (high-RH purge, fresh-air exchange) runs only while the heater is off; the heater waits at most one purge or FAE duration.
+
+**Display:**
+- The hero number is the control temperature (labelled CONTROL C), the value the heater regulates.
+- Sensor cards always show the raw readings. Tags show the weight (`WT 75%` / `WT 25%`). A disregarded value is greyed: `98% RH ignored`, or `IGNORED` for the whole card.
+- Device rows say why: `AT TEMP`, `REST m:ss`, `TOP LIMIT`, `NO TOP`, `HIGH RH`, `PAUSE m:ss`, `START m:ss`.
+- Footer: an advisory uses line 1, and the control code stays on line 2, so the code needed to approve updates is always visible.
+- **White-out fix:** 1.0.5 initialised the ILI9341 once. 1.0.6 reads back the panel power mode every 2 s and re-initialises and fully redraws on a change. If the panel cannot be read (MISO not wired), it re-initialises blindly every 5 min. `/api/status.display` reports the readback mode and re-init count.
+
+**Telemetry and status:**
+- The ntfy line is unchanged in format. The reason is refreshed every tick (no more stale reasons) and ends with `[bottom RH ignored]` or `[bottom sensor ignored]` when applicable.
+- `/api/status` adds `control_temperature`, `bottom_sensor{use,weight_pct,temperature_used,rh_used}`, `heat_on_below`, `heat_off_above`, `heat_ceiling_top`, `heat_rest_remaining_sec`, `display`, and `ota_pending_verify`.
+- A board that has never seen a sensor (bench ESP32 + display) does not post to ntfy, so bench tests stay out of the field topic.
+
+**OTA rollback guard:** a newly installed image stays "pending verify". It is confirmed only after 60 s of normal running and one successful HTTPS exchange (ntfy, or a manifest check). A reset before that point makes the bootloader boot the previous image. If no HTTPS works within 15 min, the unit cools down and rolls back. This protects the only remote update path.
+
+## Hardware note
+
+Heater and humidifier can now be energised together. Confirm the supply and relay ratings carry both loads before installing on the chamber.
+
+## Tests
+
+`./tests/run.sh`: the new controller suite (scenarios + 600,000 randomised safety steps over all three sensor modes), settings/storage ABI, boot recovery, portal, TFT renderer (previews in `previews/`), web UI, web/Wi-Fi handlers. The 1.0.5 behaviour tests are kept in `tests/legacy_105/` for reference.

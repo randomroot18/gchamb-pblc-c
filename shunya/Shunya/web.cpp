@@ -64,7 +64,28 @@ bool parseClimate(JsonVariantConst data,Config& c,String& error){
  if(!validConfig(c)){error="Setting outside allowed range or preheat RH must be below high RH";return false;}return true;
 }
 static bool commitClimate(const Config& c){if(!commandQueue||!uxQueueSpacesAvailable(commandQueue)){reply(503,"Control command queue full; retry");return false;}if(!storeClimate(c)){reply(503,"Settings storage failed; retry");return false;}desired=c;if(!sendCommand(CommandType::CONFIG,&c)){reply(503,"Control command unavailable");return false;}notice("SETTINGS SAVED");event("SETTINGS","Climate settings saved");return true;}
-static void climateHandler(){JsonDocument d;if(!body(d,false)||!writable())return;Config c=desired;String error;if(!parseClimate(d.as<JsonVariantConst>(),c,error)){reply(400,error);return;}if(commitClimate(c))reply(200,"Settings saved");}
+// 1.0.6: lower-sensor use is stored separately (sh-ext) and peeled off before the 1.0.5 climate parser.
+static bool parseExt(JsonObject o,ExtConfig& e,bool& present,String& error){
+ present=false;
+ if(!o["bottom_sensor"].isNull()){present=true;const char* v=o["bottom_sensor"].as<const char*>();
+  if(!v||(strcmp(v,"use")&&strcmp(v,"rh_ignored")&&strcmp(v,"ignored"))){error="bottom_sensor must be use, rh_ignored or ignored";return false;}
+  e.bottom_use=!strcmp(v,"use")?BOTTOM_FULL:!strcmp(v,"ignored")?BOTTOM_IGNORED:BOTTOM_RH_IGNORED;o.remove("bottom_sensor");}
+ if(!o["bottom_weight"].isNull()){present=true;float f;if(!number(o["bottom_weight"],f)||floorf(f)!=f||f<0||f>MAX_BOTTOM_WEIGHT_PCT){error="bottom_weight must be a whole percent 0-50";return false;}
+  e.bottom_weight_pct=(uint8_t)f;o.remove("bottom_weight");}
+ return true;
+}
+static void climateHandler(){
+ JsonDocument d;if(!body(d,false)||!writable())return;
+ ExtConfig e=desiredExt;bool extPresent=false;String error;
+ if(!parseExt(d.as<JsonObject>(),e,extPresent,error)){reply(400,error);return;}
+ Config c=desired;if(!parseClimate(d.as<JsonVariantConst>(),c,error)){reply(400,error);return;}
+ bool climatePresent=d.as<JsonObject>().size()>0;
+ if(extPresent){if(!commandQueue||!uxQueueSpacesAvailable(commandQueue)){reply(503,"Control command queue full; retry");return;}
+  if(!storeExt(e)){reply(503,"Settings storage failed; retry");return;}desiredExt=e;if(!sendExt(e)){reply(503,"Control command unavailable");return;}
+  char msg[80]="";snprintf(msg,sizeof(msg),"Lower sensor: %s, temperature weight %u%%",bottomUseName(e.bottom_use),(unsigned)e.bottom_weight_pct);event("SETTINGS",msg);
+  if(!climatePresent){notice("SETTINGS SAVED");reply(200,"Settings saved");return;}}
+ if(commitClimate(c))reply(200,"Settings saved");
+}
 static void deviceHandler(){
  JsonDocument d;if(!body(d,false)||!writable())return;
  String uri=server.uri();int split=uri.lastIndexOf('/');String action=uri.substring(split+1);String dev=uri.substring(strlen("/api/device/"),split);

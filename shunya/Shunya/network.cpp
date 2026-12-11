@@ -170,7 +170,9 @@ void networkService(){
    bool due=!sentOnce||elapsed(n,lastNtfy)>=NTFY_PERIOD_MS;
    bool alert=fault&&!lastFault&&(!lastAlert||elapsed(n,lastAlert)>=NTFY_ALERT_GAP_MS);
    bool cleared=!fault&&lastFault;
-   if(s.controlReady&&(due||alert||cleared)){
+   // 1.0.6: a board that has never seen a sensor (bench ESP32 + display only)
+   // stays silent, so bench tests do not post into the field topic.
+   if(s.controlReady&&(c.top.ever||c.bottom.ever)&&(due||alert||cleared)){
      char top[32]="",bot[32]="",text[420]="";
      if(c.top.usable(sn))snprintf(top,sizeof(top),"%.1fC %.0f%%",c.top.t,c.top.rh);else strlcpy(top,"OFFLINE",sizeof(top));
      if(c.bottom.usable(sn))snprintf(bot,sizeof(bot),"%.1fC %.0f%%",c.bottom.t,c.bottom.rh);else strlcpy(bot,"OFFLINE",sizeof(bot));

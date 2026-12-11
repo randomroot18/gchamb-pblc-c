@@ -53,7 +53,8 @@ public:
 inline WebServer server;
 inline Settings settings;inline SystemConfig& sys=settings.system;inline Config& desired=settings.climate;
 struct Snapshot {Controller c;bool controlReady=true;};inline Snapshot snap;inline Snapshot snapshot(){return snap;}
-enum class CommandType:uint8_t {CONFIG,MIST,HUM,EXHAUST,OTA_ON,OTA_OFF,SHUTDOWN};
+enum class CommandType:uint8_t {CONFIG,MIST,HUM,EXHAUST,OTA_ON,OTA_OFF,SHUTDOWN,EXT};
+inline ExtConfig desiredExt;inline int extStores=0;inline bool storeExt(const ExtConfig& e){++extStores;return validExt(e);}inline bool sendExt(const ExtConfig&){return true;}
 inline void* commandQueue=(void*)1;inline int queueSpace=12;inline int uxQueueSpacesAvailable(void*){return queueSpace;}
 inline bool saveOK=true,otaApproved=false,apActive=false,fsOK=false;inline String otaResult="";
 inline char apiKey[33]="1234ABCD",apName[32]="Shunya-Setup-238C",apPassword[20]="1234ABCD",hostName[32]="shunya-238c";

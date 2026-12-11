@@ -44,6 +44,7 @@ async function advance(ms){clock+=ms;for(const [id,t] of [...timers])if(t.at<=cl
  // Batch different advanced edits inside one 500-ms debounce, no dropped field.
  calls.length=0;$('cfg-top_t_offset').value='1.5';$('cfg-top_t_offset').events.input();$('cfg-bottom_rh_offset').value='-4';$('cfg-bottom_rh_offset').events.input();$('humidityReducer').value='wettest';$('humidityReducer').onchange();await advance(499);assert(!calls.some(c=>c[1].method==='POST'));await advance(1);
  const saved=calls.find(c=>c[0]==='/api/config');assert.deepEqual(JSON.parse(saved[1].body),{top_t_offset:1.5,bottom_rh_offset:-4,humidity_reducer:'wettest'});assert($('sv').classList.contains('show'));
+ calls.length=0;$('bottomSensor').value='ignored';$('bottomSensor').onchange();$('bottomWeight').value='10';$('bottomWeight').events.input();await advance(600);{const b=calls.find(c=>c[0]==='/api/config');assert.deepEqual(JSON.parse(b[1].body),{bottom_sensor:'ignored',bottom_weight:10});}
  // Polling must preserve focused input and dragging dial.
  $('cfg-top_t_offset').focus();$('cfg-top_t_offset').value='2.2';run('render(state)');assert.equal($('cfg-top_t_offset').value,'2.2');
  const svg=$('dt').querySelector('svg');svg.events.pointerdown({preventDefault(){},pointerId:1,clientX:240,clientY:120});const dragged=$('dt').getAttribute('aria-valuenow');run('render(state)');assert.equal($('dt').getAttribute('aria-valuenow'),dragged);svg.events.pointerup({pointerId:1});await flush();assert(calls.some(c=>c[0]==='/api/target'&&JSON.parse(c[1].body).temperature_target>=20));

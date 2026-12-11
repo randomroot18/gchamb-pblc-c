@@ -8,7 +8,7 @@ from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument('binary', type=Path)
 p.add_argument('--url', required=True)
-p.add_argument('--version', default='1.0.5')
+p.add_argument('--version', required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--legacy-bridge', action='store_true')
 a = p.parse_args()

@@ -21,13 +21,16 @@ struct Sample {
   float top=NAN,topRH=NAN,bottom=NAN,bottomRH=NAN,average=NAN,rhLow=NAN,rhHigh=NAN;
   uint32_t flags=0,boot=0;int16_t rssi=0;uint8_t state=0,outputs=0;
 };
-enum class CommandType:uint8_t {CONFIG,MIST,HUM,EXHAUST,OTA_ON,OTA_OFF,SHUTDOWN};
-struct Command {CommandType type;Config cfg;};
+enum class CommandType:uint8_t {CONFIG,MIST,HUM,EXHAUST,OTA_ON,OTA_OFF,SHUTDOWN,EXT};
+struct Command {CommandType type;Config cfg;ExtConfig ext;};
 struct NetJob {uint8_t type;SystemConfig sys;char version[32]="",url[384]="",sha[65]="",logs[2048]="";uint64_t logsThrough=0,revision=0;};
 struct NetResult {uint8_t type=0;bool ok=false,available=false;uint64_t logsThrough=0;char message[160]="",version[32]="",url[384]="",sha[65]="",command[1024]="";};
 extern Settings settings;
 extern SystemConfig& sys;
 extern Config& desired;
+extern ExtConfig desiredExt;
+bool storeExt(const ExtConfig& e);
+bool sendExt(const ExtConfig& e);
 extern WebServer server;
 extern QueueHandle_t commandQueue,sampleQueue,netQueue,netResults;
 extern char deviceId[20],hostName[32],apName[32],apPassword[20],apiKey[33];
