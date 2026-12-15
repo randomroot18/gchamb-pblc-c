@@ -2,7 +2,7 @@
   "version": "1.0.6",
   "branch": "dev",
   "application_bytes": 1422800,
-  "application_sha256": "bec236e1bd7819976125bb5f6fa560c8444822f4d5cc4efe484eb02e9d4f0e8e",
+  "application_sha256": "a0e56cee274eb41a88fde88b487d7b435f3752e6970c53a09df78cb839bde1e5",
   "bench_flash": "PENDING",
   "bench_ota_105_to_106_via_dev": "PENDING",
   "rollback_forced_failure": "PENDING"

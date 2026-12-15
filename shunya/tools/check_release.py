@@ -6,6 +6,8 @@ import re
 import struct
 root = Path(__file__).resolve().parents[1]
 b = (root/'build/Shunya.ino.bin').read_bytes()
+SIM = (b'SHUNYA_SIM_BUILD_NOT_FOR_RELEASE', b'shunya-chamber-SIM')
+assert not any(m in b for m in SIM), 'build/Shunya.ino.bin is a simulator image'
 assert b[0] == 0xe9 and len(b) < 1835008
 parts={}
 raw=(root/'build/Shunya.ino.partitions.bin').read_bytes()
@@ -22,6 +24,8 @@ assert stable['version']==version and stable['device_family']=='shunya-chamber'
 assert stable['url'].endswith(f'/firmware/stable/{version}/Shunya.ino.bin') and '@' not in stable['url']
 assert stable['sha256']==hashlib.sha256(b).hexdigest()
 assert (root.parent/f'firmware/stable/{version}/Shunya.ino.bin').read_bytes()==b
+for served in (root.parent/'firmware').rglob('*.bin'):
+    assert not any(m in served.read_bytes() for m in SIM), f'{served} is a simulator image'
 assert len((root.parent/'firmware/stable/manifest.json').read_bytes())<=4096
 for name in ['web_ui.h','tft_ui.h']:
     assert not re.search(r'ujjain|gurgaon|ujjain pilot', (root/'Shunya'/name).read_text(), re.I)

@@ -20,6 +20,8 @@ if a.legacy_bridge and a.version != '1.0.5':
     p.error('The bridge is permanently limited to version 1.0.5')
 family = 'shunya-ujjain-chamber' if a.legacy_bridge else 'shunya-chamber'
 b = a.binary.read_bytes()
+if any(m in b for m in (b'SHUNYA_SIM_BUILD_NOT_FOR_RELEASE', b'shunya-chamber-SIM')):
+    p.error('This is a bench SIMULATOR image (build_sim.sh). It can never be released.')
 if not b or len(b) >= 1835008 or b[0] != 0xe9:
     p.error('Not an ESP application image strictly below the OTA size limit')
 marker = f'SHUNYA_IMAGE:{family}:{a.version}:END'.encode()

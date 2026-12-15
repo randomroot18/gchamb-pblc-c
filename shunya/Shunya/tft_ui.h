@@ -55,9 +55,14 @@ static void clearDisplayFrame(){
   else tft.fillRect(0,0,240,320,C_BG); // Mode transitions only; never in steady-state passes.
   tft.setTextWrap(false);
 }
+#ifdef SHUNYA_SIM
+#define FW_VERSION_COLOR C_AMBER
+#else
+#define FW_VERSION_COLOR C_TX
+#endif
 static void drawStaticDisplayFrame(){
   clearDisplayFrame();
-  drawTinyLabel(24,8,FW_VERSION,C_TX,C_BG);tft.drawFastHLine(6,28,228,C_BORDER);
+  drawTinyLabel(24,8,FW_DISPLAY_VERSION,FW_VERSION_COLOR,C_BG);tft.drawFastHLine(6,28,228,C_BORDER);
   drawCard(HERO_X,HERO_Y,HERO_W,HERO_H);
   drawTinyLabel(18,44,"CONTROL C",C_DIM,C_CARD);
   drawTinyLabel(156,67,"TEMP TARGET",C_FAINT,C_CARD);
@@ -70,16 +75,16 @@ static void drawStaticDisplayFrame(){
 }
 static void drawBootDisplay(){
  clearDisplayFrame();drawTextCell(8,90,224,40,"SHUNYA",&FreeSansBold24pt7b,C_ACCENT,C_BG,1);
- drawTextCell(8,143,224,28,FW_VERSION,&FreeSans9pt7b,C_TX,C_BG,1);
+ drawTextCell(8,143,224,28,FW_DISPLAY_VERSION,&FreeSans9pt7b,C_TX,C_BG,1);
  drawTextCell(8,181,224,24,"Starting safely",&FreeSans9pt7b,C_DIM,C_BG,1);
 }
 static void drawRecoveryDisplay(){
  static bool drawn=false;static uint32_t last=UINT32_MAX;
- if(!drawn){drawn=true;clearDisplayFrame();drawTextCell(6,30,228,36,"SAFE MODE",&FreeSansBold12pt7b,C_BAD,C_BG,1);drawTextCell(6,78,228,26,FW_VERSION,&FreeSans9pt7b,C_TX,C_BG,1);drawTextCell(6,120,228,24,resetReasonName(safeFailureReason()),&FreeSans9pt7b,C_AMBER,C_BG,1);drawTextCell(6,160,228,24,"Outputs OFF / Wi-Fi OFF",nullptr,C_DIM,C_BG,1);drawTextCell(6,264,228,24,"Power off to retry now",nullptr,C_DIM,C_BG,1);}
+ if(!drawn){drawn=true;clearDisplayFrame();drawTextCell(6,30,228,36,"SAFE MODE",&FreeSansBold12pt7b,C_BAD,C_BG,1);drawTextCell(6,78,228,26,FW_DISPLAY_VERSION,&FreeSans9pt7b,C_TX,C_BG,1);drawTextCell(6,120,228,24,resetReasonName(safeFailureReason()),&FreeSans9pt7b,C_AMBER,C_BG,1);drawTextCell(6,160,228,24,"Outputs OFF / Wi-Fi OFF",nullptr,C_DIM,C_BG,1);drawTextCell(6,264,228,24,"Power off to retry now",nullptr,C_DIM,C_BG,1);}
  uint32_t next=safeRetrySeconds();if(next!=last){last=next;char line[40]="";snprintf(line,sizeof(line),"Retry in %lu:%02lu",(unsigned long)next/60,(unsigned long)next%60);drawTextCell(6,204,228,30,line,&FreeSans9pt7b,C_ACCENT,C_BG,1);}
 }
 static void drawSetupDisplayFrame(){
- clearDisplayFrame();drawTextCell(6,5,228,18,FW_VERSION,nullptr,C_DIM,C_BG,1);
+ clearDisplayFrame();drawTextCell(6,5,228,18,FW_DISPLAY_VERSION,nullptr,C_DIM,C_BG,1);
  drawTextCell(6,26,228,22,"SCAN TO JOIN WI-FI",&FreeSans9pt7b,C_TX,C_BG,1);
  char payload[100]="";snprintf(payload,sizeof(payload),"WIFI:T:WPA;S:%s;P:%s;;",apName,apPassword);
  uint8_t modules[137]={};QRCode qr;
@@ -90,7 +95,7 @@ static void drawSetupDisplayFrame(){
  drawTextCell(6,273,228,18,"Or open 192.168.4.1",nullptr,C_DIM,C_BG,1);
 }
 static void drawWifiProgress(int screen){
- clearDisplayFrame();drawTextCell(6,8,228,20,FW_VERSION,nullptr,C_DIM,C_BG,1);
+ clearDisplayFrame();drawTextCell(6,8,228,20,FW_DISPLAY_VERSION,nullptr,C_DIM,C_BG,1);
  drawTextCell(6,65,228,32,screen==3?"CONNECTED":wifiScreenTitle(),&FreeSansBold12pt7b,C_ACCENT,C_BG,1);
  drawTextCell(6,115,228,26,wifiScreenMessage(),nullptr,C_TX,C_BG,1);
  if(screen==3){drawTextCell(6,160,228,26,WiFi.localIP().toString().c_str(),&FreeSans9pt7b,C_TX,C_BG,1);char h[40]="";snprintf(h,sizeof(h),"%s.local",hostName);drawTextCell(6,204,228,24,h,nullptr,C_ACCENT,C_BG,1);}

@@ -3,6 +3,7 @@
 #include "settings_storage.h"
 #include "device_identity.h"
 #include "status_view.h"
+#include "sim.h"
 #include <Wire.h>
 #include <SPI.h>
 #include <Adafruit_SHT4x.h>
@@ -162,7 +163,11 @@ static void controlTask(void*){
     bool sampled=elapsed(n,lastRead)>=SENSOR_MS;
     if(sampled){
       lastRead=n;bool oldT=c.top.healthy,oldB=c.bottom.healthy;
+#ifdef SHUNYA_SIM
+      simStep(c.out,n,c.top,c.bottom,c.cfg);(void)tBegin;(void)bBegin;(void)tTry;(void)bTry;
+#else
       readOne(topSensor,Wire,c.top,tBegin,tTry,n,c.cfg.top_t_offset,c.cfg.top_rh_offset);readOne(bottomSensor,bottomBus,c.bottom,bBegin,bTry,n,c.cfg.bottom_t_offset,c.cfg.bottom_rh_offset);
+#endif
       if(oldT!=c.top.healthy){event(c.top.healthy?"NOTICE":"FAULT",c.top.healthy?"TOP sensor recovered / qualified":"TOP sensor offline - heating disabled");if(c.top.healthy)notice("SENSOR RECOVERED - TOP");}
       if(oldB!=c.bottom.healthy){event(c.bottom.healthy?"NOTICE":"FAULT",c.bottom.healthy?"BOTTOM sensor recovered / qualified":"BOTTOM sensor offline - heating disabled");if(c.bottom.healthy)notice("SENSOR RECOVERED - BOTTOM");}
     }
@@ -294,6 +299,9 @@ void firmwareSetup(){
 void firmwareLoop(){
   bootDiagnosticsService();if(safeMode){drawRecoveryDisplay();delay(2);return;}
   wifiService();server.handleClient();networkService();loggingService();
+#ifdef SHUNYA_SIM
+  simSerial();
+#endif
   Snapshot s=snapshot();
   if(s.controlReady&&s.c.hot!=hotStored){Preferences p;if(p.begin("uj-safety",false)){if(p.putBool("hot",s.c.hot)==1)hotStored=s.c.hot;p.end();}}
   if(restartPending&&s.controlReady&&s.c.shutdown&&s.c.safeToReboot(s.now)){

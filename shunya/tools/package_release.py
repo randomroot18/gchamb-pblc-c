@@ -18,6 +18,8 @@ version = re.search(r'#define FW_VERSION "([0-9.]+)"', (root/'Shunya/config.h').
 binary = root/'build/Shunya.ino.bin'
 if not binary.exists():
     raise SystemExit('Compile first (./build.sh)')
+if any(m in binary.read_bytes() for m in (b'SHUNYA_SIM_BUILD_NOT_FOR_RELEASE', b'shunya-chamber-SIM')):
+    raise SystemExit('build/Shunya.ino.bin is a SIMULATOR image. Rebuild with ./build.sh before staging.')
 dest = repo/f'firmware/stable/{version}/Shunya.ino.bin'
 dest.parent.mkdir(parents=True, exist_ok=True)
 shutil.copy2(binary, dest)

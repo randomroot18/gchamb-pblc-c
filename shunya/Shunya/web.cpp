@@ -5,6 +5,7 @@
 #endif
 #include "web_ui.h"
 #include "portal.h"
+#include "sim.h"
 #ifndef SHUNYA_HOST_TEST
 #include <esp_system.h>
 #include <LittleFS.h>
@@ -164,6 +165,9 @@ void webBegin(){
  server.addHandler(new PortalFormHandler("/setup/rescan",true));
  auto captive=[](){if(apActive){server.sendHeader("Cache-Control","no-store");server.sendHeader("Location","http://192.168.4.1/");server.send(302,"text/plain","");}else server.send(404,"text/plain","Not found");};
  for(const char* path:{"/hotspot-detect.html","/library/test/success.html","/generate_204","/gen_204","/connecttest.txt","/ncsi.txt","/canonical.html"})server.on(path,HTTP_GET,captive);
+ #ifdef SHUNYA_SIM
+ server.on("/api/sim",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",simCommand(server.arg("c")));});
+ #endif
  auto check=[](){requestOtaCheck();reply(202,otaResult);};
  server.on("/api/check-update",HTTP_GET,check);onPost("/api/check-update",check,false);
  onPost("/api/install-update",[]{JsonDocument d;if(!body(d))return;if((d["confirm"]|String(""))!="INSTALL"){reply(400,"Explicit confirmation INSTALL required");return;}requestOtaInstall();reply(otaApproved?202:409,otaResult);});

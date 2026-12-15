@@ -8,7 +8,9 @@
 // This prevents a correct hash for a mismatched family/version being committed.
 extern const char IMAGE_IDENTITY[] __attribute__((used)) = "SHUNYA_IMAGE:" FW_DEVICE_FAMILY ":" FW_VERSION ":END";
 // Bridge marker required by the installed updater. Never expose it in UI/logs.
+#ifndef SHUNYA_SIM
 extern const char LEGACY_IMAGE_IDENTITY[] __attribute__((used)) = "SHUNYA_IMAGE:shunya-ujjain-chamber:" FW_VERSION ":END";
+#endif
 static uint64_t remoteThrough=0;
 static uint32_t nextCheckAt=0,lastRemote=0;static bool connectedBefore=false,installJobSent=false;
 static bool versionTuple(const char* s,unsigned v[3]){
@@ -109,7 +111,9 @@ void networkTask(void*){
  // Reference the identity in a live code path, preventing linker GC.
  Serial.printf("Image identity: %s\n",IMAGE_IDENTITY);
  // A volatile read keeps the silent bridge marker in the linked image.
+#ifndef SHUNYA_SIM
  volatile char bridge=LEGACY_IMAGE_IDENTITY[esp_random()%sizeof(LEGACY_IMAGE_IDENTITY)];(void)bridge;
+#endif
  for(;;){static NetJob job;if(xQueueReceive(netQueue,&job,portMAX_DELAY)!=pdTRUE)continue;NetResult r;r.type=job.type;
    if(WiFi.status()!=WL_CONNECTED)strlcpy(r.message,"STA offline; local control continues",sizeof(r.message));
    else if(time(nullptr)<1700000000)strlcpy(r.message,"Waiting for NTP before certificate validation",sizeof(r.message));

@@ -2,11 +2,22 @@
 #include <stdint.h>
 // Hardware and safety constants retained.
 #define FW_VERSION "1.0.6"
+#ifdef SHUNYA_SIM
+// BENCH SIMULATOR BUILD (./build_sim.sh only). A different family means no
+// shunya-chamber unit will ever accept this image, and this image will not
+// accept real releases. ntfy is off so the field feed stays clean.
+#define FW_BANNER "SIM"
+#define FW_DEVICE_FAMILY "shunya-chamber-SIM"
+#define FW_DISPLAY_VERSION FW_VERSION " SIM"
+#define NTFY_TOPIC ""
+#else
 #define FW_BANNER ""
 #define FW_DEVICE_FAMILY "shunya-chamber"
+#define FW_DISPLAY_VERSION FW_VERSION
 // ntfy.sh push telemetry (outbound HTTPS only). The topic is public to anyone who knows
 // its name; keep it private. Empty string disables ntfy entirely.
 #define NTFY_TOPIC "shunya-3fae3f917736f9dddf13b258-test"
+#endif
 constexpr uint32_t NTFY_PERIOD_MS=10UL*60UL*1000UL;    // routine status
 constexpr uint32_t NTFY_ALERT_GAP_MS=5UL*60UL*1000UL;  // minimum spacing of new-fault alerts
 // Idle memory below these levels risks TLS (OTA / ntfy) failures.
