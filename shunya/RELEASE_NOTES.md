@@ -43,6 +43,8 @@ Report 14 (nainital-001, 25 Nov to 11 Dec) shows the lower sensor stuck at 98 to
 
 **Also in the review round:** the humidifier no longer gets short pulses while a fresh-air exchange waits for the heater; the 60 s heater rest follows every 20-min cap; a planned reboot waits for the post-mist settle; the SIM build never energises a relay; tools/check_release.py fails explicitly (no asserts).
 
+**Final corrections:** a sensor is re-initialised only after three temperature (bus) failures, so an invalid RH alone never pauses temperature reads; ntfy reports the no-sensor fault once the 60 s startup grace has passed (the SIM build still has no topic); the display readback rejects 0x00/0xFF explicitly; the OTA guard checks the result of every confirm and OTA_OFF call and retries until it succeeds, so a failure can neither clear verification silently nor leave outputs held.
+
 ## Build
 
 The published image is built with Flash Mode **DIO** (every other setting as 1.0.5: ESP32 Dev Module, 4 MB, 80 MHz, Minimal SPIFFS with the sketch's partitions.csv). DIO runs on every ESP32 flash chip; it is the exact image that passed the bench OTA test. The bench board's flash rejected QIO, and a QIO image on it was rolled back to 1.0.5 by the bootloader as designed.
