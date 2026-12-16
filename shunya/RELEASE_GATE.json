@@ -2,9 +2,9 @@
   "version": "1.0.6",
   "branch": "main",
   "flash_mode": "dio",
-  "application_bytes": 1407904,
-  "application_sha256": "e991c1171cecfee8147c7684c130718e92896a24dd46c4106ea78092965b7c98",
-  "qio_fallback_sha256": "77e15c70c18f94904f54c4abc05c801b64967b6fba353a7cfe924b1b021b53de",
+  "application_bytes": 1407888,
+  "application_sha256": "b9c915e4a14e21c13584faf183da1ea4b452c58254778d52d34eec006e2d2719",
+  "qio_fallback_sha256": "563abe89d044499efb6e864821bcf080d27c02a0219eb011c8c46e682587c83d",
   "source": "dev 0e7bd37 (final corrections) merged into release/1.0.6",
   "host_tests": "tests/run.sh PASS incl. final_106_test (real acquire() retry path, ntfy gate, TFT mode, OTA guard failure paths) and its SIM build",
   "bench_ota_105_to_106": "PASS 2026-12-17: this exact image (dev/firmware/bench/1.0.6-r3) installed over USB-flashed 1.0.5 (DIO), booted app1",
@@ -12,5 +12,6 @@
   "confirm_after_valid_manifest": "PASS 2026-12-17: manifest restored -> 'Update confirmed; image kept', ota_pending_verify false",
   "rollback_forced_failure": "PASS 2026-12-17 (earlier image): QIO image crashed at boot on bench, bootloader restored 1.0.5 on app0",
   "app_level_30min_rollback": "NOT RUN on hardware (stopped at Arjun's request); covered by host tests of OtaGuard",
-  "qio_image": "built from the same source; not bootable on the bench flash chip, not hardware-tested"
+  "qio_image": "built from the same source; not bootable on the bench flash chip, not hardware-tested",
+  "ntfy_topic": "shunya-3fae3f917736f9dddf13b258 (field topic; only change from bench-tested r3 e991c117)"
 }
