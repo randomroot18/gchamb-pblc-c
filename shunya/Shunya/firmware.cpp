@@ -4,6 +4,9 @@
 #include "device_identity.h"
 #include "status_view.h"
 #include "sim.h"
+#include "acquire.h"
+#include "ota_guard.h"
+#include "gates.h"
 #include <Wire.h>
 #include <SPI.h>
 #include <Adafruit_SHT4x.h>
@@ -131,10 +134,9 @@ static bool initSensor(Adafruit_SHT4x*& sensor,TwoWire& bus){
   sensor->setPrecision(SHT4X_HIGH_PRECISION);sensor->setHeater(SHT4X_NO_HEATER);return true;
 }
 static void readOne(Adafruit_SHT4x*& sensor,TwoWire& bus,Sensor& health,bool& begun,uint32_t& lastTry,uint32_t now,float tOffset,float rhOffset){
-  if(!begun&&elapsed(now,lastTry)>=SENSOR_RETRY_MS){lastTry=now;begun=initSensor(sensor,bus);}
-  sensors_event_t rh,t;bool ok=begun&&sensor->getEvent(&rh,&t);
-  health.ingest(ok,ok?t.temperature:NAN,ok?rh.relative_humidity:NAN,now,tOffset,rhOffset);
-  if(health.bad>=3)begun=false;
+  acquire([&]{return initSensor(sensor,bus);},
+          [&](float& t,float& h){sensors_event_t rh,te;if(!sensor->getEvent(&rh,&te))return false;t=te.temperature;h=rh.relative_humidity;return true;},
+          health,begun,lastTry,now,tOffset,rhOffset);
 }
 static uint32_t flagBits(const Controller& c,uint32_t n){
   return (c.hot?1:0)|(!c.top.usable(n)?2:0)|(!c.bottom.usable(n)?4:0)|(c.purgeIneffective?8:0)|(c.mistPending?16:0)|(c.disagreement?32:0);
@@ -235,7 +237,6 @@ static void bannerFor(const Snapshot& s,char* text,size_t size,const char*& kind
 // set on a working panel; a reset panel reads 0x08. Readback is trusted only if
 // three boot probes agree and show those bits; otherwise blind mode.
 static bool tftReadback=false;static uint8_t tftMode=0,tftBad=0,tftFailStreak=0;static uint32_t tftCheckAt=0,tftInitAt=0;static uint32_t tftReinits=0;
-static bool tftModeOk(uint8_t m){return (m&0x1C)==0x1C;}
 static void tftInit(){tft.begin(TFT_HZ);tft.setRotation(0);tftInitAt=millis();}
 static void tftProbe(){
   uint8_t a=tft.readcommand8(ILI9341_RDMODE);delay(5);uint8_t b=tft.readcommand8(ILI9341_RDMODE);delay(5);uint8_t m=tft.readcommand8(ILI9341_RDMODE);
@@ -263,34 +264,25 @@ static void tftService(){
 // Every ESP-IDF call is checked: if rollback is impossible the unit keeps this
 // image, marks it valid and resumes control rather than holding outputs off.
 extern "C" bool verifyRollbackLater(){return true;}
-static bool otaPending=false,otaRollback=false,otaStateLogged=false;static esp_err_t otaStateErr=ESP_OK;static uint8_t otaMarkFails=0;
-bool otaVerifyPending(){return otaPending;}
+static OtaGuard otaGuard;static bool otaStateLogged=false;static esp_err_t otaStateErr=ESP_OK;
+bool otaVerifyPending(){return otaGuard.pending;}
 static void rollbackBegin(){
   const esp_partition_t* run=esp_ota_get_running_partition();esp_ota_img_states_t st=ESP_OTA_IMG_UNDEFINED;
   otaStateErr=run?esp_ota_get_state_partition(run,&st):ESP_ERR_NOT_FOUND;
-  otaPending=otaStateErr==ESP_OK&&st==ESP_OTA_IMG_PENDING_VERIFY;
-  if(otaPending)Serial.println("OTA: new image pending verification");
+  otaGuard.pending=otaStateErr==ESP_OK&&st==ESP_OTA_IMG_PENDING_VERIFY;
+  if(otaGuard.pending)Serial.println("OTA: new image pending verification");
   else if(otaStateErr!=ESP_OK&&otaStateErr!=ESP_ERR_NOT_SUPPORTED)Serial.printf("OTA: image state unreadable (%s)\n",esp_err_to_name(otaStateErr));
 }
+static const OtaGuardOps otaOps={
+  []{return (int)esp_ota_mark_app_valid_cancel_rollback();},
+  []{markIntentionalRestart();return (int)esp_ota_mark_app_invalid_rollback_and_reboot();},
+  [](bool on){return sendCommand(on?CommandType::OTA_ON:CommandType::OTA_OFF);},
+  [](const char* m){event("OTA",m);Serial.printf("OTA: %s\n",m);},
+  [](int e){return esp_err_to_name((esp_err_t)e);}
+};
 static void rollbackService(const Snapshot& s){
   if(!otaStateLogged){otaStateLogged=true;if(otaStateErr!=ESP_OK&&otaStateErr!=ESP_ERR_NOT_SUPPORTED){char m[80]="";snprintf(m,sizeof(m),"Image state unreadable (%s); rollback guard inactive",esp_err_to_name(otaStateErr));event("OTA",m);}}
-  if(!otaPending)return;uint32_t up=(uint32_t)(s.uptime);
-  if(otaRollback){
-    if(s.c.ota&&s.c.safeToReboot(s.now)){
-      markIntentionalRestart();esp_err_t e=esp_ota_mark_app_invalid_rollback_and_reboot(); // returns only on failure
-      char m[96]="";snprintf(m,sizeof(m),"Rollback impossible (%s); keeping " FW_VERSION " and resuming control",esp_err_to_name(e));event("OTA",m);Serial.println(m);
-      esp_ota_mark_app_valid_cancel_rollback();otaPending=false;otaRollback=false;sendCommand(CommandType::OTA_OFF);
-    }
-    return;
-  }
-  if(up>=OTA_CONFIRM_MS&&s.controlReady&&manifestVerifiedSinceBoot){
-    esp_err_t e=esp_ota_mark_app_valid_cancel_rollback();
-    if(e==ESP_OK){otaPending=false;event("OTA","Update confirmed; " FW_VERSION " kept");Serial.println("OTA: image confirmed");return;}
-    if(otaMarkFails<255&&(++otaMarkFails==1||otaMarkFails%30==0)){char m[80]="";snprintf(m,sizeof(m),"Confirm failed (%s); retrying",esp_err_to_name(e));event("OTA",m);}
-  }
-  if(up>=OTA_CONFIRM_DEADLINE_MS&&!otaApproved){
-    if(sendCommand(CommandType::OTA_ON)){otaRollback=true;event("OTA","No valid manifest within 30 min; rolling back after cooldown");Serial.println("OTA: rolling back");}
-  }
+  otaGuard.service(otaOps,(uint32_t)s.uptime,s.controlReady,manifestVerifiedSinceBoot,otaApproved,s.c.ota,s.c.safeToReboot(s.now),OTA_CONFIRM_MS,OTA_CONFIRM_DEADLINE_MS);
 }
 bool requestRestart(){if(!sendCommand(CommandType::SHUTDOWN))return false;restartPending=true;event("SYSTEM","Restart scheduled after heater cooldown");return true;}
 bool requestFactoryReset(){if(!requestRestart())return false;factoryPending=true;return true;}
@@ -377,6 +369,6 @@ void statusJson(JsonDocument& d,bool secrets){
  auto w=d["wifi"].to<JsonObject>();w["connected"]=online;w["ip"]=online?WiFi.localIP().toString():"";w["ssid"]=sys.ssid;w["rssi"]=online?WiFi.RSSI():0;w["ap_active"]=apActive;w["ap_name"]=apName;w["hostname"]=hostName;
  const auto* run=esp_ota_get_running_partition();const auto* target=esp_ota_get_next_update_partition(nullptr);auto u=d["ota"].to<JsonObject>();u["running_partition"]=run?run->label:"?";u["target_partition"]=target?target->label:"NONE - OTA unavailable";u["slot_bytes"]=target?target->size:0;u["available"]=updateAvailable;u["version"]=availableUpdate.version;u["result"]=otaResult;u["busy"]=netBusy;u["approved"]=otaApproved;
  bootDiagnosticsJson(d);d["free_heap"]=ESP.getFreeHeap();d["min_heap"]=ESP.getMinFreeHeap();d["max_alloc_heap"]=ESP.getMaxAllocHeap();d["ntfy"]=ntfyResult;d["core_version"]=ESP_ARDUINO_VERSION_STR;d["history_persistent"]=fsOK;d["last_remote_revision"]=lastRevision;d["hard_temperature_limit"]=HARD_TEMP_C;
- {auto t=d["display"].to<JsonObject>();t["readback"]=tftReadback;t["mode"]=tftMode;t["reinits"]=tftReinits;}d["ota_pending_verify"]=otaPending;
+ {auto t=d["display"].to<JsonObject>();t["readback"]=tftReadback;t["mode"]=tftMode;t["reinits"]=tftReinits;}d["ota_pending_verify"]=otaGuard.pending;
  if(secrets){auto settings=d["system"].to<JsonObject>();settings["ota_url"]=sys.otaUrl;settings["ota_min"]=sys.otaMin;settings["remote_enabled"]=sys.remoteEnabled;settings["remote_url"]=sys.remoteUrl;settings["remote_sec"]=sys.remoteSec;settings["token_configured"]=sys.token[0]!=0;}
 }
