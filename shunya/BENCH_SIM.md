@@ -7,6 +7,7 @@ display and web UI, but the two SHT4x readings come from a simple chamber model 
 
     ./build_sim.sh                 # compile into build-sim/
     ./build_sim.sh /dev/cu.usbserial-XXXX   # compile and flash over USB (keeps Wi-Fi and settings)
+    SHUNYA_FLASH_MODE=dio ./build_sim.sh /dev/cu.usbserial-1430   # the current bench board (its flash rejects QIO)
 
 ## Drive it
 

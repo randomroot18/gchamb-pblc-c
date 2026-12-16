@@ -10,7 +10,8 @@ SHUNYA_CLI="${SHUNYA_CLI:-arduino-cli}"
 if ! command -v "$SHUNYA_CLI" >/dev/null 2>&1; then
  SHUNYA_CLI='/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli'
 fi
-FQBN='esp32:esp32:esp32:UploadSpeed=921600,CPUFreq=240,FlashFreq=80,FlashMode=qio,FlashSize=4M,PartitionScheme=min_spiffs,DebugLevel=none,PSRAM=disabled,LoopCore=1,EventsCore=1,EraseFlash=none,JTAGAdapter=default,ZigbeeMode=default'
+MODE="${SHUNYA_FLASH_MODE:-qio}"   # dio for the bench board (its flash rejects QIO)
+FQBN="esp32:esp32:esp32:UploadSpeed=460800,CPUFreq=240,FlashFreq=80,FlashMode=$MODE,FlashSize=4M,PartitionScheme=min_spiffs,DebugLevel=none,PSRAM=disabled,LoopCore=1,EventsCore=1,EraseFlash=none,JTAGAdapter=default,ZigbeeMode=default"
 SIM_BUILD="${TMPDIR:-/tmp}/shunya-sim-build"
 "$SHUNYA_CLI" compile </dev/null --fqbn "$FQBN" --build-property 'compiler.cpp.extra_flags=-DSHUNYA_SIM' \
   --build-path "$SIM_BUILD" --output-dir "$PWD/build-sim" "$PWD/Shunya"
