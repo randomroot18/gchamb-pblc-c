@@ -13,7 +13,7 @@ Report 14 (nainital-001, 25 Nov to 11 Dec) shows the lower sensor stuck at 98 to
 - `ignored`: the bottom sensor is not used at all; control runs on the top sensor.
 - `use`: 1.0.5 humidity roles (bottom RH counts), temperature still weighted.
 - Set from the web page (Advanced → Lower sensor) or `POST /api/config {"bottom_sensor":"ignored","bottom_weight":25}`. No control code needed, same as other climate settings.
-- The 38 °C hard latch still watches both sensors, ignored or not.
+- The 38 °C hard latch still watches both sensors, ignored or not. It uses temperature validity only, so an out-of-range RH reading never hides an over-temperature. The sensor that tripped it must itself read ≤ the recovery temperature before heat resumes (going offline is not recovery); after a reboot with the latch stored, both must, as in 1.0.5.
 
 **Heater holds the target evenly:**
 - Thermostat on the control temperature = top × (100 − w)% + bottom × w%. Turns on at target − 0.3 °C, off at target + 0.2 °C, at least 30 s on and 30 s off.
@@ -32,14 +32,16 @@ Report 14 (nainital-001, 25 Nov to 11 Dec) shows the lower sensor stuck at 98 to
 - Sensor cards always show the raw readings. Tags show the weight (`WT 75%` / `WT 25%`). A disregarded value is greyed: `98% RH ignored`, or `IGNORED` for the whole card.
 - Device rows say why: `AT TEMP`, `REST m:ss`, `TOP LIMIT`, `NO TOP`, `HIGH RH`, `PAUSE m:ss`, `START m:ss`.
 - Footer: an advisory uses line 1, and the control code stays on line 2, so the code needed to approve updates is always visible.
-- **White-out fix:** 1.0.5 initialised the ILI9341 once. 1.0.6 reads back the panel power mode every 2 s and re-initialises and fully redraws on a change. If the panel cannot be read (MISO not wired), it re-initialises blindly every 5 min. `/api/status.display` reports the readback mode and re-init count.
+- **White-out fix:** 1.0.5 initialised the ILI9341 once. 1.0.6 reads back the panel power mode every 2 s and re-initialises and fully redraws on a change. Readback is trusted only if three boot probes agree and show sleep-out/normal/display-on; if the panel cannot be read (MISO not wired), or three re-inits in a row do not restore a good mode, it re-initialises blindly every 5 min. `/api/status.display` reports the readback mode and re-init count.
 
 **Telemetry and status:**
 - The ntfy line is unchanged in format. The reason is refreshed every tick (no more stale reasons) and ends with `[bottom RH ignored]` or `[bottom sensor ignored]` when applicable.
 - `/api/status` adds `control_temperature`, `bottom_sensor{use,weight_pct,temperature_used,rh_used}`, `heat_on_below`, `heat_off_above`, `heat_ceiling_top`, `heat_rest_remaining_sec`, `display`, and `ota_pending_verify`.
 - A board that has never seen a sensor (bench ESP32 + display) does not post to ntfy, so bench tests stay out of the field topic.
 
-**OTA rollback guard:** a newly installed image stays "pending verify". It is confirmed only after 60 s of normal running and one successful HTTPS exchange (ntfy, or a manifest check). A reset before that point makes the bootloader boot the previous image. If no HTTPS works within 15 min, the unit cools down and rolls back. This protects the only remote update path.
+**OTA rollback guard:** a newly installed image stays "pending verify". It is confirmed only after 120 s of normal running and one valid manifest fetched since boot (an HTTP error status or an ntfy delivery does not count); while pending, the manifest is retried every 60 s and a new install is refused. A reset before confirmation makes the bootloader boot the previous image. With no valid manifest within 30 min, outputs go to OTA_SAFE and, after the heater cooldown, the previous image is booted. Every ESP-IDF call is checked: if rollback is impossible the unit keeps 1.0.6, marks it valid and resumes control. This protects the only remote update path.
+
+**Also in the review round:** the humidifier no longer gets short pulses while a fresh-air exchange waits for the heater; the 60 s heater rest follows every 20-min cap; a planned reboot waits for the post-mist settle; the SIM build never energises a relay; tools/check_release.py fails explicitly (no asserts).
 
 ## Hardware note
 
