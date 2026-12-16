@@ -41,6 +41,10 @@ Report 14 (nainital-001, 25 Nov to 11 Dec) shows the lower sensor stuck at 98 to
 
 **OTA rollback guard:** a newly installed image stays "pending verify". It is confirmed only after 60 s of normal running and one successful HTTPS exchange (ntfy, or a manifest check). A reset before that point makes the bootloader boot the previous image. If no HTTPS works within 15 min, the unit cools down and rolls back. This protects the only remote update path.
 
+## Build
+
+The published image is built with Flash Mode **DIO** (every other setting as 1.0.5: ESP32 Dev Module, 4 MB, 80 MHz, Minimal SPIFFS with the sketch's partitions.csv). DIO runs on every ESP32 flash chip; it is the exact image that passed the bench OTA test. The bench board's flash rejected QIO, and a QIO image on it was rolled back to 1.0.5 by the bootloader as designed.
+
 ## Hardware note
 
 Heater and humidifier can now be energised together. Confirm the supply and relay ratings carry both loads before installing on the chamber.

@@ -1,9 +1,10 @@
 {
   "version": "1.0.6",
-  "branch": "dev",
+  "branch": "main",
+  "flash_mode": "dio",
   "application_bytes": 1422800,
-  "application_sha256": "a0e56cee274eb41a88fde88b487d7b435f3752e6970c53a09df78cb839bde1e5",
-  "bench_flash": "PENDING",
-  "bench_ota_105_to_106_via_dev": "PENDING",
-  "rollback_forced_failure": "PENDING"
+  "application_sha256": "ea02806ba2f8a925547b4567aee7e81f047d52e6707f3bf13a9016b22fd3e118",
+  "bench_flash": "PASS 2026-12-17: 1.0.5 (dev URL, ntfy off) via Arduino settings; bench flash chip GigaDevice c8/4016 rejects QIO, so DIO",
+  "bench_ota_105_to_106_via_dev": "PASS 2026-12-17: this exact image (dev/firmware/bench) installed, booted app1, OTA: image confirmed, settings + control code kept",
+  "rollback_forced_failure": "PASS 2026-12-17: QIO image crashed at boot on bench, bootloader restored 1.0.5 on app0 (twice)"
 }
