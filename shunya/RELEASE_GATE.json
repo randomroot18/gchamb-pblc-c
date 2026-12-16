@@ -2,9 +2,14 @@
   "version": "1.0.6",
   "branch": "main",
   "flash_mode": "dio",
-  "application_bytes": 1422800,
-  "application_sha256": "ea02806ba2f8a925547b4567aee7e81f047d52e6707f3bf13a9016b22fd3e118",
-  "bench_flash": "PASS 2026-12-17: 1.0.5 (dev URL, ntfy off) via Arduino settings; bench flash chip GigaDevice c8/4016 rejects QIO, so DIO",
-  "bench_ota_105_to_106_via_dev": "PASS 2026-12-17: this exact image (dev/firmware/bench) installed, booted app1, OTA: image confirmed, settings + control code kept",
-  "rollback_forced_failure": "PASS 2026-12-17: QIO image crashed at boot on bench, bootloader restored 1.0.5 on app0 (twice)"
+  "application_bytes": 1407296,
+  "application_sha256": "afedaaa4a98a9499b194a5a1d19ebe0297f4550ec5912d0f8bde632b2b043101",
+  "qio_fallback_sha256": "2fc121212838d7cf0a571ec62e6e8da2732a49d82a1bcbce748151a453ef16b5",
+  "review_fixes": "ChatGPT review round: temp-only latch validity, tripping-sensor recovery, manifest-validated OTA confirm, hum pulses, heater rest, reboot settle, TFT readback, SIM relays off; tests/run.sh PASS",
+  "bench_flash": "PASS 2026-12-17: 1.0.5 (dev URL, ntfy off) via Arduino settings, DIO (bench GigaDevice flash rejects QIO)",
+  "bench_ota_105_to_106_via_dev": "PASS 2026-12-17: this exact image (dev/firmware/bench/1.0.6-r2) installed over 1.0.5, booted app1, settings + control code kept",
+  "pending_verify_with_404_manifest": "PASS 2026-12-17: ~15 min unconfirmed while manifest returned 404, retried every 60 s, new install refused",
+  "confirm_after_valid_manifest": "PASS 2026-12-17: manifest restored -> 'Update confirmed; 1.0.6 kept', ota_pending_verify false",
+  "rollback_forced_failure": "PASS 2026-12-17 (earlier image): QIO image crashed at boot on bench, bootloader restored 1.0.5 on app0",
+  "app_level_30min_rollback": "NOT RUN on hardware (skipped by Arjun for time)"
 }
