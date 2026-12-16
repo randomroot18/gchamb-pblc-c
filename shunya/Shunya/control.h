@@ -41,13 +41,21 @@ inline bool validConfig(const Config& c){
 struct Sensor {
   float t=NAN,rh=NAN; bool healthy=false,fresh=false,ever=false;
   uint8_t good=0,bad=0; uint32_t lastGood=0,lastAttempt=0;
+  // 1.0.6: temperature is qualified on its own, so an out-of-range RH (wet
+  // membrane, RH offset) can never hide a valid over-temperature reading.
+  float tv=NAN; bool tHealthy=false,tFresh=false; uint8_t tGood=0,tBad=0; uint32_t tLastGood=0;
   void ingest(bool ok,float temp,float humidity,uint32_t now,float tOffset=0,float rhOffset=0){
     lastAttempt=now;
     temp+=tOffset;humidity+=rhOffset; // Calibrate BEFORE plausibility checks and reducers; never clamp invalid RH.
-    fresh=ok&&std::isfinite(temp)&&std::isfinite(humidity)&&temp>=MIN_SENSOR_C&&temp<=MAX_SENSOR_C&&humidity>=0&&humidity<=100;
+    tFresh=ok&&std::isfinite(temp)&&temp>=MIN_SENSOR_C&&temp<=MAX_SENSOR_C;
+    fresh=tFresh&&std::isfinite(humidity)&&humidity>=0&&humidity<=100;
+    if(tFresh){tv=temp;tLastGood=now;tBad=0;if(tGood<3)++tGood;if(tGood>=3)tHealthy=true;}
+    else{tGood=0;if(tBad<3)++tBad;if(tBad>=3){tHealthy=false;tv=NAN;}}
     if(fresh){t=temp;rh=humidity;lastGood=now;bad=0;if(good<3)++good;if(good>=3){healthy=true;ever=true;}}
     else{good=0;if(bad<3)++bad;if(bad>=3){healthy=false;t=rh=NAN;}}
   }
+  bool tUsable(uint32_t now) const{return tHealthy&&elapsed(now,lastAttempt)<=SENSOR_STALE_MS;}
+  bool tRecent(uint32_t now) const{return tFresh&&elapsed(now,tLastGood)<=SENSOR_STALE_MS;}
   // Non-heater control may bridge one/two glitches with the last good sample.
   // Three failed attempts remove it; a stalled acquisition stream still expires.
   bool usable(uint32_t now) const{return healthy&&elapsed(now,lastAttempt)<=SENSOR_STALE_MS;}
@@ -91,6 +99,7 @@ struct Controller {
   uint32_t heatOnAt=0,heatOffAt=0,heatRestAt=0;
   // Water / air channel.
   bool mistPending=false,faePending=false,manualMist=false,manualHum=false,manualExhaust=false;
+  bool hotTop=false,hotBottom=false; // which sensor(s) tripped; a restored latch sets both (1.0.5 rule)
   bool hot=false,ota=false,shutdown=false,purgeIneffective=false,disagreement=false;
   bool mistStopped=false,humPaused=false,purgeDone=false,mistSkipped=false;
   bool recoveryTiming=false,clearTiming=false,spreadTiming=false;
@@ -107,7 +116,7 @@ struct Controller {
   // ---- sensor roles ----
   bool both(uint32_t n)const{return top.usable(n)&&bottom.usable(n);}          // raw, display only
   bool bottomRH(uint32_t n)const{return ext.bottom_use==BOTTOM_FULL&&bottom.usable(n);}
-  bool bottomT(uint32_t n)const{return ext.bottom_use!=BOTTOM_IGNORED&&bottom.usable(n);}
+  bool bottomT(uint32_t n)const{return ext.bottom_use!=BOTTOM_IGNORED&&bottom.tUsable(n);}
   bool heatReady(uint32_t n)const{return top.usable(n)&&top.fresh;}           // top is the ceiling sensor
   bool any(uint32_t n)const{return top.usable(n)||bottomT(n);}
   float low(uint32_t n)const {bool t=top.usable(n),b=bottomRH(n);if(t&&b)return std::min(top.rh,bottom.rh);return t?top.rh:b?bottom.rh:NAN;}
@@ -115,7 +124,7 @@ struct Controller {
   float humidityDemandRH(uint32_t n)const{return cfg.humidity_reducer==HumidityReducer::WETTEST?high(n):low(n);}
   float bottomWeight(uint32_t n)const{return bottomT(n)?ext.bottom_weight_pct/100.f:0.f;}
   // The temperature the heater regulates: top-led, bottom at a low weight.
-  float controlT(uint32_t n)const{if(!top.usable(n))return NAN;float w=bottomWeight(n);return top.t*(1-w)+(w>0?bottom.t*w:0);}
+  float controlT(uint32_t n)const{if(!top.usable(n))return NAN;float w=bottomWeight(n);return top.t*(1-w)+(w>0?bottom.tv*w:0);}
   float average(uint32_t n)const{return both(n)?(top.t+bottom.t)/2:NAN;}      // raw mean, as 1.0.5 telemetry
   // ---- timers ----
   bool mistStarved(uint32_t n)const{return mistPending&&mistWaitTracking&&elapsed(n,mistPendingAt)>=MIST_STARVATION_MS;}
@@ -128,7 +137,7 @@ struct Controller {
   bool exhaustBusy()const{return chan==State::FAE||chan==State::HIGH_RH_PURGE;}
   bool mistCanRun(uint32_t n)const{return cfg.mist==Mode::AUTO&&high(n)<cfg.high_rh;}
   bool mistPriority(uint32_t n)const{return mistStarved(n)&&mistCanRun(n);}
-  bool safeToReboot(uint32_t n)const{return !bootGuard(n)&&!heatCooling(n)&&!out.heat&&!out.mist&&!out.hum&&!out.exhaust;}
+  bool safeToReboot(uint32_t n)const{return !bootGuard(n)&&!heatCooling(n)&&!mistSettling(n)&&!out.heat&&!out.mist&&!out.hum&&!out.exhaust;}
   void change(State s,uint32_t n){
     if(s==chan)return;
     if(chan==State::MISTING){mistStopped=true;mistOffAt=n;mistGuardMs=cfg.post_mist_sec*1000;mistDueAt=n;manualMist=false;mistPending=false;mistWaitTracking=false;}
@@ -161,13 +170,18 @@ struct Controller {
     purgeDone=true;purgeOffAt=n;change(State::IDLE,n);
   }
   void show(State s,uint32_t n){if(s!=state){state=s;stateAt=n;}}
-  void allOff(State s,Why w,uint32_t n){setHeat(false,n);heatPending=false;heatResting=false;change(State::IDLE,n);show(s,n);why=w;out={};reason=whyText(why,ext.bottom_use);}
+  void allOff(State s,Why w,uint32_t n){setHeat(false,n);heatPending=false;change(State::IDLE,n);show(s,n);why=w;out={};reason=whyText(why,ext.bottom_use);}
   void tick(uint32_t n){
     // A fresh plausible over-temperature sample trips even during 3-read qualification. Both sensors count here, always.
-    if((top.fresh&&elapsed(n,top.lastGood)<=SENSOR_STALE_MS&&top.t>=HARD_TEMP_C)||(bottom.fresh&&elapsed(n,bottom.lastGood)<=SENSOR_STALE_MS&&bottom.t>=HARD_TEMP_C))hot=true;
+    // Temperature-only validity: RH plays no part in the safety latch.
+    if(top.tRecent(n)&&top.tv>=HARD_TEMP_C){hot=true;hotTop=true;}
+    if(bottom.tRecent(n)&&bottom.tv>=HARD_TEMP_C){hot=true;hotBottom=true;}
     if(hot){
-      bool coolTop=top.usable(n)&&top.t<=RECOVERY_TEMP_C,coolBottom=!bottom.usable(n)||bottom.t<=RECOVERY_TEMP_C;
-      if(heatReady(n)&&coolTop&&coolBottom){if(!recoveryTiming){recoveryTiming=true;recoveryAt=n;}if(elapsed(n,recoveryAt)>=HOT_RECOVERY_MS){hot=false;recoveryTiming=false;}}
+      // A sensor that tripped must itself show recovery; going offline is not recovery.
+      // A sensor that did not trip may be offline (ordinary loss still allows heat).
+      bool coolTop=top.tUsable(n)&&top.tv<=RECOVERY_TEMP_C;
+      bool coolBottom=hotBottom?(bottom.tUsable(n)&&bottom.tv<=RECOVERY_TEMP_C):(!bottom.tUsable(n)||bottom.tv<=RECOVERY_TEMP_C);
+      if(heatReady(n)&&coolTop&&coolBottom){if(!recoveryTiming){recoveryTiming=true;recoveryAt=n;}if(elapsed(n,recoveryAt)>=HOT_RECOVERY_MS){hot=false;hotTop=hotBottom=false;recoveryTiming=false;}}
       else recoveryTiming=false;
     }
     float rh=high(n);
@@ -217,7 +231,7 @@ struct Controller {
         if(cfg.exhaust==Mode::OFF||elapsed(n,chanAt)>=cfg.fae_duration_sec*1000){manualExhaust=false;faeDueAt=n;change(State::IDLE,n);}
         break;
       case State::HUMIDIFYING:
-        if(cfg.humidifier==Mode::OFF||(!manualHum&&!humDemand)||elapsed(n,chanAt)>=cfg.hum_max_sec*1000||mistPending||faePending||manualExhaust||!(rh<cfg.high_rh)){
+        if(cfg.humidifier==Mode::OFF||(!manualHum&&!humDemand)||elapsed(n,chanAt)>=cfg.hum_max_sec*1000||mistPending||((faePending||manualExhaust)&&cfg.exhaust==Mode::AUTO&&!heatOn)||!(rh<cfg.high_rh)){
           if(elapsed(n,chanAt)>=cfg.hum_max_sec*1000)manualHum=false;
           change(State::IDLE,n);
         }
@@ -231,7 +245,7 @@ struct Controller {
       bool minOn=elapsed(n,heatOnAt)<MIN_HEAT_ON_MS;
       bool capped=elapsed(n,heatOnAt)>=MAX_HEAT_MS;
       bool hardStop=cfg.heater==Mode::OFF||!heatReady(n)||ceiling||blocked||capped;
-      if(hardStop||(!heatPending&&!minOn)){setHeat(false,n);if(capped&&heatPending){heatResting=true;heatRestAt=n;}}
+      if(hardStop||(!heatPending&&!minOn)){setHeat(false,n);if(capped){heatResting=true;heatRestAt=n;}}
     }else if(heatPending&&!blocked&&!heatResting&&(!heatStopped||elapsed(n,heatOffAt)>=MIN_HEAT_OFF_MS))setHeat(true,n);
     // ---- start a water / air activity when the channel is idle ----
     if(chan==State::IDLE){

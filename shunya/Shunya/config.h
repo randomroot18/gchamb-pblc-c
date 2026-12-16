@@ -49,7 +49,9 @@ constexpr uint32_t EXT_SCHEMA=1;
 constexpr uint32_t TFT_CHECK_MS=2000, TFT_BLIND_REINIT_MS=300000;
 // Rollback guard: a new OTA image is confirmed only after it has run this long
 // AND completed one HTTPS exchange; otherwise it rolls back to the old image.
-constexpr uint32_t OTA_CONFIRM_MS=60000, OTA_CONFIRM_DEADLINE_MS=15UL*60UL*1000UL;
+// A new image is confirmed after OTA_CONFIRM_MS of normal running AND one valid
+// manifest fetched since boot (retried every OTA_VERIFY_RETRY_MS while pending).
+constexpr uint32_t OTA_CONFIRM_MS=120000, OTA_CONFIRM_DEADLINE_MS=30UL*60UL*1000UL, OTA_VERIFY_RETRY_MS=60000;
 constexpr float PURGE_DROP=5, PURGE_END_RH=85;
 constexpr uint32_t ADVISORY_CLEAR_MS=300000, DISAGREE_MS=300000;
 constexpr uint32_t HTTP_TIMEOUT_MS=8000, DOWNLOAD_STALL_MS=15000, DOWNLOAD_TOTAL_MS=300000;

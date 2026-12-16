@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <iostream>
 #include <random>
+#include <algorithm>
+#include <climits>
+#include <cstring>
 using namespace chamber;
 static void feed(Controller& c,uint32_t n,float t,float b,float rht,float rhb){c.top.ingest(true,t,rht,n);c.bottom.ingest(true,b,rhb,n);}
 static void ready(Controller& c,uint32_t n,float t,float b,float rht,float rhb){for(int i=0;i<3;++i)feed(c,n,t,b,rht,rhb);}
@@ -92,10 +95,39 @@ int main(){
   c.ext.bottom_use=BOTTOM_FULL;step(c,121000,22,20,70,90);assert(!strchr(c.reason,'['));}
  // 14. Status view is read-only.
  {Controller c=fresh();ready(c,0,22,20,70,90);step(c,120000,22,20,70,90);Controller frozen=c;statusView(c,123456);assert(!memcmp(&c,&frozen,sizeof(c)));}
+ // 16. Review fix: a sensor that tripped the latch must itself show recovery; offline is not recovery.
+ {Controller c=fresh();c.cfg.temperature_target=30;ready(c,0,25,25,70,90);step(c,120000,25,25,70,90);assert(c.out.heat);
+  step(c,121000,25,39,70,90);assert(c.hot&&c.hotBottom&&!c.hotTop&&!c.out.heat);
+  uint32_t n=122000;for(;n<=600000;n+=1000){c.top.ingest(true,25,70,n);c.bottom.ingest(false,NAN,NAN,n);c.tick(n);assert(c.hot&&!c.out.heat);}
+  for(;n<=730000;n+=1000)step(c,n,25,30,70,90);assert(!c.hot&&!c.hotBottom);step(c,n,25,30,70,90);assert(c.out.heat);
+  // A restored latch (after reboot) needs both sensors, as in 1.0.5.
+  Controller r=fresh();r.cfg.temperature_target=30;r.hot=r.hotTop=r.hotBottom=true;ready(r,0,25,25,70,90);
+  for(uint32_t m=120000;m<=600000;m+=1000){r.top.ingest(true,25,70,m);r.bottom.ingest(false,NAN,NAN,m);r.tick(m);assert(r.hot&&!r.out.heat);}}
+ // 17. Review fix: an out-of-range RH never hides an over-temperature reading; bottom temperature still counts.
+ {Controller c=fresh();c.cfg.temperature_target=30;ready(c,0,25,25,70,90);step(c,120000,25,25,70,90);assert(c.out.heat);
+  c.top.ingest(true,25,70,121000);c.bottom.ingest(true,39,99,121000,0,3);c.tick(121000);assert(c.hot&&!c.out.heat);
+  Controller w=fresh();ready(w,0,26,20,70,103);assert(!w.bottom.usable(0)&&w.bottom.tUsable(0)&&w.bottomT(0));
+  assert(std::fabs(w.controlT(0)-(26*.75f+20*.25f))<1e-4);}
+ // 18. Review fix: no humidifier blips while an exhaust waits for a running heater.
+ {Controller c=fresh();c.cfg.temperature_target=35;c.cfg.fae_period_min=1;ready(c,0,22,20,70,90);
+  bool was=false;uint32_t onAt=0,shortest=UINT32_MAX;
+  for(uint32_t n=120000;n<=1300000;n+=50){step(c,n,22,20,70,90);invariant(c,n);
+   if(c.out.hum&&!was)onAt=n;if(!c.out.hum&&was)shortest=std::min(shortest,n-onAt);was=c.out.hum;}
+  assert(shortest>=1000);}
+ // 19. Review fix: the 60 s rest follows every run-limit stop, even if demand clears on that tick.
+ {Controller c=fresh();c.cfg.temperature_target=30;ready(c,0,25,25,70,90);step(c,120000,25,25,70,90);assert(c.out.heat);
+  for(uint32_t n=121000;n<1320000;n+=1000)step(c,n,25,25,70,90);assert(c.out.heat);
+  step(c,1320000,31,30,70,90);assert(!c.out.heat&&c.heatResting);
+  for(uint32_t n=1321000;n<1380000;n+=1000){step(c,n,25,25,70,90);assert(!c.out.heat);}
+  step(c,1380000,25,25,70,90);assert(c.out.heat);}
+ // 20. Review fix: a planned reboot waits for the post-mist settle.
+ {Controller c=fresh();c.cfg.temperature_target=27;c.cfg.post_mist_sec=900;ready(c,0,28,27,70,90);step(c,120000,28,27,70,90);
+  c.requestMist();step(c,121000,28,27,70,90);assert(c.out.mist);c.shutdown=true;step(c,122000,28,27,70,90);assert(!c.out.mist&&!c.safeToReboot(122000));
+  step(c,1000000,28,27,70,90);assert(!c.safeToReboot(1000000));step(c,1023000,28,27,70,90);assert(c.safeToReboot(1023000));}
  // 15. Randomised safety: 600,000 steps over all modes, glitches, manual requests, OTA toggles.
  std::mt19937 rng(10600);uint32_t n=0xff000000;Controller c(n);
  for(int i=0;i<600000;++i){n+=50;if(i%50000==0){c.ext.bottom_use=rng()%3;c.ext.bottom_weight_pct=rng()%51;c.cfg.heater=rng()%4?Mode::AUTO:Mode::OFF;}
   float t=18+(rng()%2300)/100.f,b=18+(rng()%2300)/100.f;c.top.ingest(rng()%200!=0,t,30+(rng()%7100)/100.f,n);c.bottom.ingest(rng()%200!=0,b,30+(rng()%7100)/100.f,n);
   if(rng()%2000==0)c.requestMist();if(rng()%3000==0)c.requestHum(n);if(rng()%5000==0)c.requestExhaust();if(rng()%10000==0)c.ota=!c.ota;c.tick(n);invariant(c,n);}
- std::cout<<"PASS 1.0.6 control: weighted thermostat, hum with heat, bottom modes, mist deadlock fix, run limit, exhaust/mist bounds, sensor roles, safety, 600,000 random steps\n";
+ std::cout<<"PASS 1.0.6 control: weighted thermostat, hum with heat, bottom modes, mist deadlock fix, run limit, exhaust/mist bounds, sensor roles, safety, review fixes (latch source, temp-only validity, hum blips, rest, reboot settle), 600,000 random steps\n";
 }

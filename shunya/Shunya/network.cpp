@@ -94,6 +94,7 @@ static void remoteExchange(const NetJob& job,NetResult& r){
  String command;if(code==200&&boundedBody(h2,command,sizeof(r.command)-1)){strlcpy(r.command,command.c_str(),sizeof(r.command));r.ok=true;strlcpy(r.message,"Remote telemetry / command received",sizeof(r.message));}else snprintf(r.message,sizeof(r.message),"Remote command HTTP %d / invalid length",code);h2.end();
 }
 String ntfyResult="Not sent yet";
+bool manifestVerifiedSinceBoot=false; // a parsed, valid shunya-chamber manifest (any version)
 // Outbound ntfy.sh POST. Runs only in the HTTPS task; never touches outputs.
 static void sendNtfy(const NetJob& job,NetResult& r){
  char url[96]="";snprintf(url,sizeof(url),"https://ntfy.sh/%s",NTFY_TOPIC);
@@ -126,6 +127,7 @@ void networkTask(void*){
 static bool queueJob(uint8_t type,const char* text=nullptr,uint8_t priority=0){static NetJob j;memset(&j,0,sizeof(j));j.type=type;j.sys=sys;if(type==4){strlcpy(j.logs,text?text:"",sizeof(j.logs));j.revision=priority;}if(type==3){String logs=remoteSamples(remoteThrough,j.logsThrough);if(logs.length()>=sizeof(j.logs))return false;strlcpy(j.logs,logs.c_str(),sizeof(j.logs));j.revision=lastRevision;}if(type==2){strlcpy(j.version,availableUpdate.version,sizeof(j.version));strlcpy(j.url,availableUpdate.url,sizeof(j.url));strlcpy(j.sha,availableUpdate.sha,sizeof(j.sha));}if(netBusy||xQueueSend(netQueue,&j,0)!=pdTRUE)return false;netBusy=true;return true;}
 void requestOtaCheck(){if(otaApproved){otaResult="Installation already approved";return;}if(!sys.otaUrl[0]){otaResult="Set HTTPS manifest URL in System";return;}if(queueJob(1)){otaResult="Checking for updates";event("OTA","Update checking");}else otaResult="Network worker busy; retry shortly";}
 void requestOtaInstall(){
+ if(otaVerifyPending()){otaResult="This version is not confirmed yet; install refused (keeps the recovery slot)";return;}
  if(!updateAvailable||netBusy||otaApproved){otaResult="No available update, or network worker busy";return;}
  if(!esp_ota_get_next_update_partition(nullptr)){otaResult="No inactive OTA partition";return;}
  if(sendCommand(CommandType::OTA_ON)){otaApproved=true;installJobSent=false;otaResult="Approved: outputs OFF; waiting for heater cooldown";event("OTA","Installation approved; entering OTA_SAFE");}
@@ -157,13 +159,13 @@ void networkService(){
  uint32_t n=millis();bool connected=WiFi.status()==WL_CONNECTED;
  if(connected&&!connectedBefore){nextCheckAt=n+FIRST_OTA_MS;if(!nextCheckAt)nextCheckAt=1;}connectedBefore=connected;
  NetResult r;while(xQueueReceive(netResults,&r,0)==pdTRUE){netBusy=false;
-   if(r.type==1){otaResult=r.message;if(r.ok){availableUpdate=r;updateAvailable=r.available;}event("OTA",r.message);}
+   if(r.type==1){otaResult=r.message;if(r.ok){manifestVerifiedSinceBoot=true;availableUpdate=r;updateAvailable=r.available;}event("OTA",r.message);}
    if(r.type==2){otaResult=r.message;event("OTA",r.message);if(r.ok){markIntentionalRestart();ESP.restart();}else {if(sendCommand(CommandType::OTA_OFF)){otaApproved=false;installJobSent=false;}else otaResult="Install failed; safe hold retained - restart device";}}
    if(r.type==3){if(r.logsThrough>remoteThrough)remoteThrough=r.logsThrough;event("REMOTE",r.message);if(r.ok&&r.command[0])applyRemote(r.command);}
    if(r.type==4){static bool lastOk=true;ntfyResult=r.message;if(!r.ok||!lastOk)event("NTFY",r.message);lastOk=r.ok;}
  }
  if(otaApproved&&!installJobSent&&!netBusy){Snapshot s=snapshot();if(s.c.ota&&s.c.safeToReboot(s.now)){if(queueJob(2)){installJobSent=true;otaResult="Downloading and verifying approved update";}}}
- if(!otaApproved&&!netBusy&&connected&&sys.otaUrl[0]&&nextCheckAt&&(int32_t)(n-nextCheckAt)>=0){nextCheckAt=n+sys.otaMin*60000;if(!nextCheckAt)nextCheckAt=1;requestOtaCheck();}
+ if(!otaApproved&&!netBusy&&connected&&sys.otaUrl[0]&&nextCheckAt&&(int32_t)(n-nextCheckAt)>=0){nextCheckAt=n+((otaVerifyPending()&&!manifestVerifiedSinceBoot)?OTA_VERIFY_RETRY_MS:sys.otaMin*60000UL);if(!nextCheckAt)nextCheckAt=1;requestOtaCheck();}
  if(!otaApproved&&!netBusy&&connected&&sys.remoteEnabled&&sys.remoteUrl[0]&&sys.token[0]&&elapsed(n,lastRemote)>=sys.remoteSec*1000){lastRemote=n;queueJob(3);}
  // ntfy: routine status every NTFY_PERIOD_MS, immediate alert on a new fault
  // (rate limited), and one message when the fault clears. Skipped during OTA.

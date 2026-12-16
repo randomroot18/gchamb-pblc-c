@@ -63,6 +63,8 @@ void wifiService();
 void webBegin();
 void networkService();
 void requestOtaCheck();
+extern bool manifestVerifiedSinceBoot;
+bool otaVerifyPending();
 void requestOtaInstall();
 bool requestRestart();
 extern bool safeMode;
