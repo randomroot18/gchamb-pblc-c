@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "tls_roots.h"
+#include "gates.h"
 #include <mbedtls/sha256.h>
 #include <esp_partition.h>
 #include <ctype.h>
@@ -172,13 +173,14 @@ void networkService(){
  if(NTFY_TOPIC[0]&&!otaApproved&&!netBusy&&connected&&time(nullptr)>1700000000){
    static uint32_t lastNtfy=0,lastAlert=0;static bool sentOnce=false,lastFault=false;
    Snapshot s=snapshot();const Controller& c=s.c;uint32_t sn=s.now;
-   bool fault=c.hot||(s.uptime>60000&&(!c.top.healthy||!c.bottom.healthy));
+   bool fault=ntfyFault(c,s.uptime);
    bool due=!sentOnce||elapsed(n,lastNtfy)>=NTFY_PERIOD_MS;
    bool alert=fault&&!lastFault&&(!lastAlert||elapsed(n,lastAlert)>=NTFY_ALERT_GAP_MS);
    bool cleared=!fault&&lastFault;
-   // 1.0.6: a board that has never seen a sensor (bench ESP32 + display only)
-   // stays silent, so bench tests do not post into the field topic.
-   if(s.controlReady&&(c.top.ever||c.bottom.ever)&&(due||alert||cleared)){
+   // 1.0.6: a board that has never qualified a sensor stays silent through the
+   // startup grace period; after it, the no-sensor fault is reported. The SIM
+   // build has no topic (NTFY_TOPIC "") and never reaches here.
+   if(ntfyMayReport(s.controlReady,c,fault)&&(due||alert||cleared)){
      char top[32]="",bot[32]="",text[420]="";
      if(c.top.usable(sn))snprintf(top,sizeof(top),"%.1fC %.0f%%",c.top.t,c.top.rh);else strlcpy(top,"OFFLINE",sizeof(top));
      if(c.bottom.usable(sn))snprintf(bot,sizeof(bot),"%.1fC %.0f%%",c.bottom.t,c.bottom.rh);else strlcpy(bot,"OFFLINE",sizeof(bot));

@@ -4,10 +4,12 @@ cd "$(dirname "$0")/.."
 SHUNYA_TEST_BUILD="${TMPDIR:-/tmp}/shunya-106-tests"
 mkdir -p "$SHUNYA_TEST_BUILD"
 SHUNYA_GFX="${SHUNYA_GFX:-$HOME/Documents/Arduino/libraries/Adafruit_GFX_Library}"
-for test in control_106_test settings_test storage_test boot_test portal_test; do
+for test in control_106_test final_106_test settings_test storage_test boot_test portal_test; do
  c++ -std=c++17 -O2 "tests/$test.cpp" -o "$SHUNYA_TEST_BUILD/$test"
  "$SHUNYA_TEST_BUILD/$test"
 done
+c++ -std=c++17 -O2 -DSHUNYA_SIM tests/final_106_test.cpp -o "$SHUNYA_TEST_BUILD/final_106_sim_test"
+"$SHUNYA_TEST_BUILD/final_106_sim_test"
 cc -O2 -c Shunya/src/qrcode/qrcode.c -o "$SHUNYA_TEST_BUILD/qrcode.o"
 c++ -std=c++17 -O2 -I tests/support -I "$SHUNYA_GFX" tests/tft_test.cpp "$SHUNYA_TEST_BUILD/qrcode.o" -o "$SHUNYA_TEST_BUILD/tft_test"
 "$SHUNYA_TEST_BUILD/tft_test" previews
