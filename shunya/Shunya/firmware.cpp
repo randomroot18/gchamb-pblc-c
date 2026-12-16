@@ -52,6 +52,10 @@ static void allRelaysOff(){
   for(int p:pins)gpio_set_direction((gpio_num_t)p,GPIO_MODE_OUTPUT);
 }
 static void writeOutputs(const Outputs& o){
+#ifdef SHUNYA_SIM
+  // Bench simulator: the model reads c.out; real relays are never energised.
+  (void)o;for(int p:{PIN_HUM,PIN_MIST,PIN_SPARE,PIN_EXHAUST,PIN_HEAT})gpio_set_level((gpio_num_t)p,1);return;
+#endif
   // Break before make: first de-energize every unwanted load, then energize.
   if(!o.heat)gpio_set_level((gpio_num_t)PIN_HEAT,1);
   if(!o.hum)gpio_set_level((gpio_num_t)PIN_HUM,1);
@@ -137,7 +141,7 @@ static uint32_t flagBits(const Controller& c,uint32_t n){
 }
 static void controlTask(void*){
   esp_task_wdt_add(nullptr);
-  Controller c(millis());c.cfg=desired;c.ext=desiredExt;c.hot=hotStored;
+  Controller c(millis());c.cfg=desired;c.ext=desiredExt;c.hot=hotStored;c.hotTop=c.hotBottom=hotStored; // restored latch: both sensors must show recovery
   Wire.begin(21,22,100000);bottomBus.begin(32,33,100000);Wire.setTimeOut(30);bottomBus.setTimeOut(30);
   bool tBegin=initSensor(topSensor,Wire),bBegin=initSensor(bottomSensor,bottomBus);
   uint32_t tTry=millis(),bTry=millis(),lastRead=millis()-SENSOR_MS,lastSample=millis();
@@ -227,47 +231,66 @@ static void bannerFor(const Snapshot& s,char* text,size_t size,const char*& kind
 // the panel controller, which then shows a white screen until reboot. Read back
 // the display power mode; if it changes, re-initialise and redraw everything.
 // If the MISO line is not wired (readback unavailable), re-initialise blindly.
-static bool tftReadback=false;static uint8_t tftMode=0,tftBad=0;static uint32_t tftCheckAt=0,tftInitAt=0;static uint32_t tftReinits=0;
+// RDMODE bits D4 (sleep out), D3 (normal mode) and D2 (display on) must all be
+// set on a working panel; a reset panel reads 0x08. Readback is trusted only if
+// three boot probes agree and show those bits; otherwise blind mode.
+static bool tftReadback=false;static uint8_t tftMode=0,tftBad=0,tftFailStreak=0;static uint32_t tftCheckAt=0,tftInitAt=0;static uint32_t tftReinits=0;
+static bool tftModeOk(uint8_t m){return (m&0x1C)==0x1C;}
 static void tftInit(){tft.begin(TFT_HZ);tft.setRotation(0);tftInitAt=millis();}
 static void tftProbe(){
-  uint8_t m=tft.readcommand8(ILI9341_RDMODE);tftReadback=m!=0x00&&m!=0xFF;tftMode=m;
-  Serial.printf("TFT: power mode 0x%02X; %s\n",m,tftReadback?"readback self-heal active":"no readback (MISO?) - blind re-init every 5 min");
+  uint8_t a=tft.readcommand8(ILI9341_RDMODE);delay(5);uint8_t b=tft.readcommand8(ILI9341_RDMODE);delay(5);uint8_t m=tft.readcommand8(ILI9341_RDMODE);
+  tftReadback=a==b&&b==m&&tftModeOk(m);tftMode=m;
+  Serial.printf("TFT: power mode 0x%02X/0x%02X/0x%02X; %s\n",a,b,m,tftReadback?"readback self-heal active":"no trusted readback (MISO?) - blind re-init every 5 min");
 }
 static void tftService(){
   uint32_t n=millis();if(elapsed(n,tftCheckAt)<TFT_CHECK_MS)return;tftCheckAt=n;
   bool reinit=false;
-  if(tftReadback){uint8_t m=tft.readcommand8(ILI9341_RDMODE);if(m!=tftMode){if(++tftBad>=2)reinit=true;}else tftBad=0;
-    if(reinit){char msg[64]="";snprintf(msg,sizeof(msg),"Display reset detected (mode 0x%02X); redrawn",m);event("DISPLAY",msg);}}
+  if(tftReadback){uint8_t m=tft.readcommand8(ILI9341_RDMODE);tftMode=m;
+    if(!tftModeOk(m)){if(++tftBad>=2)reinit=true;}else{tftBad=0;tftFailStreak=0;}
+    if(reinit){char msg[72]="";snprintf(msg,sizeof(msg),"Display reset detected (mode 0x%02X); redrawn",m);event("DISPLAY",msg);
+      // Re-inits that never restore a good mode mean the readback itself is unreliable.
+      if(++tftFailStreak>=3){tftReadback=false;event("DISPLAY","Readback unreliable; switching to blind re-init every 5 min");}}}
   else if(elapsed(n,tftInitAt)>=TFT_BLIND_REINIT_MS)reinit=true;
   if(reinit){tftBad=0;++tftReinits;tftInit();tftDirty=true;}
 }
 // ---- OTA rollback guard (1.0.6) ---------------------------------------------
-// The bootloader already supports rollback, but Arduino marked every new image
-// valid at boot. Defer that: confirm only after OTA_CONFIRM_MS of normal running
-// AND one HTTPS exchange (so the next update path is proven). Otherwise return
-// to the previous image (1.0.5) after a safe heater cooldown.
+// The bootloader supports rollback, but Arduino marks every new image valid at
+// boot. Defer that: confirm only after OTA_CONFIRM_MS of normal running AND a
+// VALID manifest fetched since boot (the update path itself works; an HTTP
+// error status or an ntfy delivery does not count). While pending, the manifest
+// is retried every OTA_VERIFY_RETRY_MS. With no proof by the deadline, outputs go
+// to OTA_SAFE and, after the heater cooldown, the previous image is booted.
+// Every ESP-IDF call is checked: if rollback is impossible the unit keeps this
+// image, marks it valid and resumes control rather than holding outputs off.
 extern "C" bool verifyRollbackLater(){return true;}
-static bool otaPending=false,otaRollback=false;
+static bool otaPending=false,otaRollback=false,otaStateLogged=false;static esp_err_t otaStateErr=ESP_OK;static uint8_t otaMarkFails=0;
+bool otaVerifyPending(){return otaPending;}
 static void rollbackBegin(){
-  const esp_partition_t* run=esp_ota_get_running_partition();esp_ota_img_states_t st;
-  otaPending=run&&esp_ota_get_state_partition(run,&st)==ESP_OK&&st==ESP_OTA_IMG_PENDING_VERIFY;
+  const esp_partition_t* run=esp_ota_get_running_partition();esp_ota_img_states_t st=ESP_OTA_IMG_UNDEFINED;
+  otaStateErr=run?esp_ota_get_state_partition(run,&st):ESP_ERR_NOT_FOUND;
+  otaPending=otaStateErr==ESP_OK&&st==ESP_OTA_IMG_PENDING_VERIFY;
   if(otaPending)Serial.println("OTA: new image pending verification");
-}
-static bool httpsProven(){
-  if(ntfyResult=="ntfy delivered")return true;
-  if(otaResult.startsWith("No newer update")||(otaResult.startsWith("Update ")&&otaResult.indexOf("available")>0))return true;
-  int code=0;return sscanf(otaResult.c_str(),"Manifest error %d",&code)==1&&code>0; // an HTTP status means TLS worked
+  else if(otaStateErr!=ESP_OK&&otaStateErr!=ESP_ERR_NOT_SUPPORTED)Serial.printf("OTA: image state unreadable (%s)\n",esp_err_to_name(otaStateErr));
 }
 static void rollbackService(const Snapshot& s){
+  if(!otaStateLogged){otaStateLogged=true;if(otaStateErr!=ESP_OK&&otaStateErr!=ESP_ERR_NOT_SUPPORTED){char m[80]="";snprintf(m,sizeof(m),"Image state unreadable (%s); rollback guard inactive",esp_err_to_name(otaStateErr));event("OTA",m);}}
   if(!otaPending)return;uint32_t up=(uint32_t)(s.uptime);
-  if(!otaRollback&&up>=OTA_CONFIRM_MS&&s.controlReady&&httpsProven()){
-    if(esp_ota_mark_app_valid_cancel_rollback()==ESP_OK){otaPending=false;event("OTA","Update confirmed; " FW_VERSION " kept");Serial.println("OTA: image confirmed");}
+  if(otaRollback){
+    if(s.c.ota&&s.c.safeToReboot(s.now)){
+      markIntentionalRestart();esp_err_t e=esp_ota_mark_app_invalid_rollback_and_reboot(); // returns only on failure
+      char m[96]="";snprintf(m,sizeof(m),"Rollback impossible (%s); keeping " FW_VERSION " and resuming control",esp_err_to_name(e));event("OTA",m);Serial.println(m);
+      esp_ota_mark_app_valid_cancel_rollback();otaPending=false;otaRollback=false;sendCommand(CommandType::OTA_OFF);
+    }
     return;
   }
-  if(!otaRollback&&up>=OTA_CONFIRM_DEADLINE_MS){
-    if(sendCommand(CommandType::SHUTDOWN)){otaRollback=true;event("OTA","No HTTPS within 15 min; rolling back after cooldown");}
+  if(up>=OTA_CONFIRM_MS&&s.controlReady&&manifestVerifiedSinceBoot){
+    esp_err_t e=esp_ota_mark_app_valid_cancel_rollback();
+    if(e==ESP_OK){otaPending=false;event("OTA","Update confirmed; " FW_VERSION " kept");Serial.println("OTA: image confirmed");return;}
+    if(otaMarkFails<255&&(++otaMarkFails==1||otaMarkFails%30==0)){char m[80]="";snprintf(m,sizeof(m),"Confirm failed (%s); retrying",esp_err_to_name(e));event("OTA",m);}
   }
-  if(otaRollback&&s.c.shutdown&&s.c.safeToReboot(s.now)){markIntentionalRestart();esp_ota_mark_app_invalid_rollback_and_reboot();}
+  if(up>=OTA_CONFIRM_DEADLINE_MS&&!otaApproved){
+    if(sendCommand(CommandType::OTA_ON)){otaRollback=true;event("OTA","No valid manifest within 30 min; rolling back after cooldown");Serial.println("OTA: rolling back");}
+  }
 }
 bool requestRestart(){if(!sendCommand(CommandType::SHUTDOWN))return false;restartPending=true;event("SYSTEM","Restart scheduled after heater cooldown");return true;}
 bool requestFactoryReset(){if(!requestRestart())return false;factoryPending=true;return true;}

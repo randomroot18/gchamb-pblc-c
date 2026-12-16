@@ -81,11 +81,14 @@ static void climateHandler(){
  if(!parseExt(d.as<JsonObject>(),e,extPresent,error)){reply(400,error);return;}
  Config c=desired;if(!parseClimate(d.as<JsonVariantConst>(),c,error)){reply(400,error);return;}
  bool climatePresent=d.as<JsonObject>().size()>0;
- if(extPresent){if(!commandQueue||!uxQueueSpacesAvailable(commandQueue)){reply(503,"Control command queue full; retry");return;}
-  if(!storeExt(e)){reply(503,"Settings storage failed; retry");return;}desiredExt=e;if(!sendExt(e)){reply(503,"Control command unavailable");return;}
+ // Climate first (its failure leaves the lower-sensor setting untouched); then the lower-sensor setting.
+ if(climatePresent&&!commitClimate(c))return;
+ if(extPresent){const char* partial=climatePresent?"Climate saved; lower sensor setting NOT saved - retry":nullptr;
+  if(!commandQueue||!uxQueueSpacesAvailable(commandQueue)){reply(503,partial?partial:"Control command queue full; retry");return;}
+  if(!storeExt(e)){reply(503,partial?partial:"Settings storage failed; retry");return;}desiredExt=e;if(!sendExt(e)){reply(503,partial?partial:"Control command unavailable");return;}
   char msg[80]="";snprintf(msg,sizeof(msg),"Lower sensor: %s, temperature weight %u%%",bottomUseName(e.bottom_use),(unsigned)e.bottom_weight_pct);event("SETTINGS",msg);
-  if(!climatePresent){notice("SETTINGS SAVED");reply(200,"Settings saved");return;}}
- if(commitClimate(c))reply(200,"Settings saved");
+  if(!climatePresent)notice("SETTINGS SAVED");}
+ reply(200,"Settings saved");
 }
 static void deviceHandler(){
  JsonDocument d;if(!body(d,false)||!writable())return;
