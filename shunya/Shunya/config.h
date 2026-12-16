@@ -16,7 +16,7 @@
 #define FW_DISPLAY_VERSION FW_VERSION
 // ntfy.sh push telemetry (outbound HTTPS only). The topic is public to anyone who knows
 // its name; keep it private. Empty string disables ntfy entirely.
-#define NTFY_TOPIC "shunya-3fae3f917736f9dddf13b258-test"
+#define NTFY_TOPIC "shunya-3fae3f917736f9dddf13b258" // field topic (Nainital)
 #endif
 constexpr uint32_t NTFY_PERIOD_MS=10UL*60UL*1000UL;    // routine status
 constexpr uint32_t NTFY_ALERT_GAP_MS=5UL*60UL*1000UL;  // minimum spacing of new-fault alerts
